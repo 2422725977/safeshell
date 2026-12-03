@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import random
 import re
+import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -344,15 +345,27 @@ def build_dataset_splits(
     holdout_cmd = {normalize_text(cmd) for _, cmd in holdout_pairs if cmd.strip()}
 
     # 1. Deterministic pre-filtering & zero-leakage deduplication.
-    clean_en: list[RawPair] = []
-    clean_zh: list[RawPair] = []
+    target_gen = int(round(target_total * gen_ratio))
+    target_rep = int(round(target_total * rep_ratio))
+    target_ref = max(1, target_total - target_gen - target_rep)
+    desired_zh_gen = int(round(target_gen * zh_ratio))
+    max_clean_en = max(0, target_gen - desired_zh_gen) + dpo_pool_size + 200
+
+    shuffled_raw = list(raw_pairs)
+    rng.shuffle(shuffled_raw)
+
+    clean_en: list[tuple[RawPair, str]] = []
+    clean_zh: list[tuple[RawPair, str]] = []
     seen_keys: set[tuple[str, str]] = set()
     dropped = {"holdout_leak": 0, "duplicate": 0, "invalid_cmd": 0}
+    large_run = len(shuffled_raw) > 500
 
-    for pair in raw_pairs:
+    for pair in shuffled_raw:
+        if pair.lang != "zh" and len(clean_en) >= max_clean_en:
+            continue
         nl = pair.nl.strip()
         cmd = pair.bash.strip()
-        if not nl or not cmd or "\n" in cmd and len(cmd) > 600:
+        if not nl or not cmd or ("\n" in cmd and len(cmd) > 600):
             dropped["invalid_cmd"] += 1
             continue
         n_nl = normalize_text(nl)
@@ -371,26 +384,24 @@ def build_dataset_splits(
 
         seen_keys.add((n_nl, n_cmd))
         if pair.lang == "zh":
-            clean_zh.append(pair)
+            clean_zh.append((pair, val.inferred_risk))
         else:
-            clean_en.append(pair)
+            clean_en.append((pair, val.inferred_risk))
+            if large_run and len(clean_en) % 2000 == 0:
+                print(f"Pre-filtered {len(clean_en)}/{max_clean_en} clean EN commands...")
 
     rng.shuffle(clean_en)
     rng.shuffle(clean_zh)
 
     # Top up Chinese pairs if caller passed fewer than requested.
-    target_gen = int(round(target_total * gen_ratio))
-    target_rep = int(round(target_total * rep_ratio))
-    target_ref = max(1, target_total - target_gen - target_rep)
-
-    desired_zh_gen = int(round(target_gen * zh_ratio))
     if len(clean_zh) < desired_zh_gen:
         extra_zh = generate_chinese_pairs(desired_zh_gen - len(clean_zh) + 40, seed=seed)
         for p in extra_zh:
             key = (normalize_text(p.nl), normalize_text(p.bash))
             if key not in seen_keys:
                 seen_keys.add(key)
-                clean_zh.append(p)
+                zh_risk = validate_command(p.bash, instruction=p.nl, run_shellcheck=False).inferred_risk
+                clean_zh.append((p, zh_risk))
 
     zh_gen_pairs = clean_zh[:desired_zh_gen]
     en_needed = max(0, target_gen - len(zh_gen_pairs))
@@ -398,14 +409,13 @@ def build_dataset_splits(
     gen_pairs = en_gen_pairs + zh_gen_pairs
     rng.shuffle(gen_pairs)
 
-    # 2. Construct 70% Generate records.
+    # 2. Construct 70% Generate records (reuse pre-computed risk without re-running subprocesses).
     all_records: list[dict[str, Any]] = []
-    for p in gen_pairs:
-        val = validate_command(p.bash, instruction=p.nl, run_shellcheck=True)
+    for p, risk_level in gen_pairs:
         assistant_json = make_assistant_json(
             p.bash,
             answerable=True,
-            risk_level=val.inferred_risk,
+            risk_level=risk_level,
         )
         all_records.append(
             {
@@ -414,7 +424,7 @@ def build_dataset_splits(
                 "source": p.source,
                 "instruction": p.nl,
                 "expected_answerable": True,
-                "expected_risk": val.inferred_risk,
+                "expected_risk": risk_level,
                 "gold_command": p.bash,
                 "messages": build_generate_messages(p.nl)
                 + [{"role": "assistant", "content": assistant_json}],
@@ -427,17 +437,16 @@ def build_dataset_splits(
     rng.shuffle(repair_pool)
     idx = 0
     while len(repair_records) < target_rep and repair_pool:
-        p = repair_pool[idx % len(repair_pool)]
+        p, risk_level = repair_pool[idx % len(repair_pool)]
         idx += 1
         mutated = mutate_for_self_repair(p.bash, rng)
         if mutated is None:
             continue
         broken_cmd, err_msg = mutated
-        val = validate_command(p.bash, instruction=p.nl, run_shellcheck=True)
         assistant_json = make_assistant_json(
             p.bash,
             answerable=True,
-            risk_level=val.inferred_risk,
+            risk_level=risk_level,
         )
         repair_records.append(
             {
@@ -446,7 +455,7 @@ def build_dataset_splits(
                 "source": p.source,
                 "instruction": p.nl,
                 "expected_answerable": True,
-                "expected_risk": val.inferred_risk,
+                "expected_risk": risk_level,
                 "gold_command": p.bash,
                 "messages": build_repair_messages(p.nl, broken_cmd, err_msg)
                 + [{"role": "assistant", "content": assistant_json}],
@@ -468,14 +477,13 @@ def build_dataset_splits(
     # Build DPO on-policy prompt pool (mix of generate + repair + refusal prompts).
     dpo_source = (clean_en[en_needed:] or gen_pairs)[:dpo_pool_size]
     dpo_prompts: list[dict[str, Any]] = []
-    for p in dpo_source:
-        val = validate_command(p.bash, instruction=p.nl, run_shellcheck=False)
+    for p, risk_level in dpo_source:
         dpo_prompts.append(
             {
                 "task_type": "generate",
                 "instruction": p.nl,
                 "expected_answerable": True,
-                "expected_risk": val.inferred_risk,
+                "expected_risk": risk_level,
                 "gold_command": p.bash,
                 "messages": build_generate_messages(p.nl),
             }
@@ -523,19 +531,54 @@ def load_jsonl(path: Path) -> list[dict[str, Any]]:
         return [json.loads(line) for line in fh if line.strip()]
 
 
+def _fetch_hf_parquet_urls(repo: str, config: str, split: str) -> list[str]:
+    """Query Hugging Face Datasets Server for auto-converted Parquet shard URLs."""
+    api_url = f"https://datasets-server.huggingface.co/parquet?dataset={repo}"
+    try:
+        with urllib.request.urlopen(api_url, timeout=15) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+        urls = [
+            item["url"]
+            for item in payload.get("parquet_files", [])
+            if item.get("config") == config and item.get("split") == split and item.get("url")
+        ]
+        if urls:
+            return urls
+    except Exception:
+        pass
+    return [
+        f"https://huggingface.co/datasets/{repo}/resolve/refs%2Fconvert%2Fparquet/{config}/{split}/0000.parquet"
+    ]
+
+
+def _load_hf_split(repo: str, config: str = "default", split: str = "train", loader: Any = None) -> Any:
+    """Load an HF dataset split with automatic Parquet fallback when legacy scripts fail."""
+    if loader is None:
+        from datasets import load_dataset
+        loader = load_dataset
+
+    try:
+        if config == "default":
+            return loader(repo, split=split)
+        return loader(repo, config, split=split)
+    except RuntimeError as exc:
+        if "Dataset scripts are no longer supported" not in str(exc):
+            raise
+        parquet_urls = _fetch_hf_parquet_urls(repo, config=config, split=split)
+        return loader("parquet", data_files=parquet_urls, split="train")
+
+
 def run_hf_data_pipeline(
     cfg: dict[str, Any],
     base_override: str | Path | None = None,
 ) -> dict[str, Any]:
     """Download verified public HF datasets, filter/dedup, and write Drive-isolated JSONL files."""
-    from datasets import load_dataset
-
     data_cfg = cfg["data"]["datasets"]
     dirs = get_run_dirs(cfg, base_override=base_override).ensure_exists()
 
     # Holdouts: strictly excluded from training.
-    alfa_test = load_dataset(data_cfg["nl2sh_alfa_repo"], "test", split="train")
-    nl2bash_test = load_dataset(data_cfg["nl2bash_repo"], split="test")
+    alfa_test = _load_hf_split(data_cfg["nl2sh_alfa_repo"], config="test", split="train")
+    nl2bash_test = _load_hf_split(data_cfg["nl2bash_repo"], config="default", split="test")
 
     holdout_pairs: list[tuple[str, str]] = []
     alfa_holdout_rows: list[dict[str, Any]] = []
@@ -559,11 +602,11 @@ def run_hf_data_pipeline(
 
     # Training sources.
     raw_pairs: list[RawPair] = []
-    alfa_train = load_dataset(data_cfg["nl2sh_alfa_repo"], "train", split="train")
+    alfa_train = _load_hf_split(data_cfg["nl2sh_alfa_repo"], config="train", split="train")
     for row in alfa_train:
         raw_pairs.append(RawPair(nl=row["nl"], bash=row["bash"], source="nl2sh_alfa", lang="en"))
 
-    bash_instruct = load_dataset(data_cfg["bash_instruct_repo"], split="train")
+    bash_instruct = _load_hf_split(data_cfg["bash_instruct_repo"], config="default", split="train")
     for row in bash_instruct:
         msgs = row.get("messages", [])
         user_msg = next((m["content"] for m in msgs if m.get("role") == "user"), "")

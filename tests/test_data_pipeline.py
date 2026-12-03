@@ -91,3 +91,27 @@ def test_chinese_seed_generation_and_hf_card_render():
     assert "SafeShell-3B" in card
     assert "ollama run hf.co/demo/SafeShell-3B-GGUF:Q8_0" in card
     assert '"answerable":true' in card
+
+
+def test_load_hf_split_parquet_fallback(monkeypatch):
+    from safeshell import data_pipeline
+
+    monkeypatch.setattr(
+        data_pipeline,
+        "_fetch_hf_parquet_urls",
+        lambda repo, config, split: [f"https://example.invalid/{repo}/{config}/{split}/0000.parquet"],
+    )
+
+    calls = []
+
+    def fake_loader(*args, **kwargs):
+        calls.append((args, kwargs))
+        if args[0] != "parquet":
+            raise RuntimeError("Dataset scripts are no longer supported, but found nl2bash.py")
+        return [{"nl": "list files", "bash": "ls"}]
+
+    rows = data_pipeline._load_hf_split("jiacheng-ye/nl2bash", config="default", split="test", loader=fake_loader)
+    assert rows == [{"nl": "list files", "bash": "ls"}]
+    assert len(calls) == 2
+    assert calls[1][0] == ("parquet",)
+    assert calls[1][1]["split"] == "train"
