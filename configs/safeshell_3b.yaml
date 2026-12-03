@@ -22,19 +22,23 @@ model:
 sft:
   packing: true
   learning_rate: 2.0e-4
-  num_train_epochs: 2
-  per_device_train_batch_size: 4
+  num_train_epochs: 1
+  per_device_train_batch_size: 8
   gradient_accumulation_steps: 4
+  per_device_eval_batch_size: 16
+  max_eval_samples: 300
   warmup_ratio: 0.05
   weight_decay: 0.01
   lr_scheduler_type: "cosine"
+  optim: "adamw_8bit"
+  dataloader_num_workers: 2
   eval_strategy: "steps"
-  eval_steps: 100
-  save_steps: 100
-  save_total_limit: 3
+  eval_steps: 50
+  save_steps: 50
+  save_total_limit: 2
   load_best_model_at_end: true
   metric_for_best_model: "eval_loss"
-  logging_steps: 20
+  logging_steps: 10
 
 dpo:
   rounds: 2
@@ -45,9 +49,11 @@ dpo:
   num_train_epochs: 1
   per_device_train_batch_size: 2
   gradient_accumulation_steps: 4
+  rollout_batch_size: 16
+  optim: "adamw_8bit"
   num_candidates: 4
-  prompts_per_round: 1200
-  eval_sample_size: 250
+  prompts_per_round: 500
+  eval_sample_size: 150
   max_prompt_length: 512
   max_length: 1024
 
