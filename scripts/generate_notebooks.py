@@ -100,14 +100,20 @@ def _detect_gpu_profile(mcfg, scfg, dcfg=None):
         load_in_4bit = True
         sft_bs = min(4, int(scfg['per_device_train_batch_size']))
         sft_ga = max(8, int(scfg['gradient_accumulation_steps']))
-        rollout_bs = min(8, int(dcfg.get('rollout_batch_size', 8))) if dcfg else 8
-        print(f'[GPU Profile] {gpu_name} ({vram_gb:.1f} GB, bf16={use_bf16}) -> T4/16GB mode: 4-bit QLoRA + fp16 (Tip: Colab L4 runs ~3x faster in pure bf16)')
+        rollout_bs = 16
+        print(f'[GPU Profile] {gpu_name} ({vram_gb:.1f} GB, bf16={use_bf16}) -> T4/16GB: 4-bit QLoRA + fp16 | sft_bs={sft_bs}, rollout_bs={rollout_bs}')
+    elif vram_gb >= 35.0:
+        load_in_4bit = bool(mcfg['load_in_4bit'])
+        sft_bs = max(16, int(scfg['per_device_train_batch_size']))
+        sft_ga = max(2, int(scfg['gradient_accumulation_steps']) // 2)
+        rollout_bs = 64
+        print(f'[GPU Profile] {gpu_name} ({vram_gb:.1f} GB, bf16={use_bf16}) -> A100-40GB+: pure bf16 | sft_bs={sft_bs}, rollout_bs={rollout_bs}')
     else:
         load_in_4bit = bool(mcfg['load_in_4bit'])
-        sft_bs = int(scfg['per_device_train_batch_size'])
+        sft_bs = max(8, int(scfg['per_device_train_batch_size']))
         sft_ga = int(scfg['gradient_accumulation_steps'])
-        rollout_bs = int(dcfg.get('rollout_batch_size', 16)) if dcfg else 16
-        print(f'[GPU Profile] {gpu_name} ({vram_gb:.1f} GB, bf16={use_bf16}) -> L4/Ampere+ mode: load_in_4bit={load_in_4bit}, pure bf16')
+        rollout_bs = 32
+        print(f'[GPU Profile] {gpu_name} ({vram_gb:.1f} GB, bf16={use_bf16}) -> L4-22GB: pure bf16 | sft_bs={sft_bs}, rollout_bs={rollout_bs}')
     return use_bf16, load_in_4bit, sft_bs, sft_ga, rollout_bs
 """
 
@@ -997,8 +1003,8 @@ def build_06_honest_benchmark() -> dict[str, Any]:
                 "mcfg, scfg, dcfg = cfg['model'], cfg['sft'], cfg['dpo']\n"
                 "use_bf16, load_in_4bit, _, _, _ = _detect_gpu_profile(mcfg, scfg, dcfg)\n"
                 "vram_gb = (torch.cuda.get_device_properties(0).total_memory / (1024 ** 3)) if torch.cuda.is_available() else 0.0\n"
-                "eval_bs = 64 if vram_gb >= 35.0 else (32 if vram_gb >= 20.0 else 16)\n"
-                "print(f'[Fast Eval] FAST_MODE={FAST_MODE} | RUN_7B_BASELINE={RUN_7B_BASELINE} | eval_bs={eval_bs}')\n\n"
+                "eval_bs = 256 if vram_gb >= 35.0 else (128 if vram_gb >= 20.0 else 32)\n"
+                "print(f'[Fast Eval] FAST_MODE={FAST_MODE} | RUN_7B_BASELINE={RUN_7B_BASELINE} | eval_bs={eval_bs} (OOM auto-halving enabled)')\n\n"
                 "ckpt_json = dirs.dpo_dir / 'best_checkpoint.json'\n"
                 "safeshell_path = json.loads(ckpt_json.read_text())['best_path'] if ckpt_json.exists() else str(dirs.sft_dir / 'best_lora')\n\n"
                 "alfa_rows = [\n"
@@ -1044,7 +1050,8 @@ def build_06_honest_benchmark() -> dict[str, Any]:
                 "report_path = dirs.eval_dir / 'honest_benchmark_report.json'\n\n"
                 "for label, model_ref, q4bit, eval_fallback in models_to_eval:\n"
                 "    t_model = time.perf_counter()\n"
-                "    print(f'\\n=== Evaluating {label} (load_in_4bit={q4bit}, bs={eval_bs}) ===')\n"
+                "    model_bs = min(eval_bs, 32) if '7B' in label else eval_bs\n"
+                "    print(f'\\n=== Evaluating {label} (load_in_4bit={q4bit}, bs={model_bs}) ===')\n"
                 "    mdl, tok = FastLanguageModel.from_pretrained(\n"
                 "        model_name=model_ref,\n"
                 "        max_seq_length=mcfg['max_seq_length'],\n"
@@ -1063,7 +1070,7 @@ def build_06_honest_benchmark() -> dict[str, Any]:
                 "        ]\n"
                 "        if sname == 'nl2sh_alfa':\n"
                 "            alfa_prompts = prompts\n"
-                "        gens = generate_batched_oom_safe(mdl, tok, prompts, max_new_tokens=140, initial_batch_size=eval_bs, temperature=0.0)\n"
+                "        gens = generate_batched_oom_safe(mdl, tok, prompts, max_new_tokens=140, initial_batch_size=model_bs, temperature=0.0)\n"
                 "        recs = [{**r, 'raw_output': g[0]} for r, g in zip(srows, gens)]\n"
                 "        m_strict = evaluate_predictions(recs, allow_fence_fallback=False)\n"
                 "        model_res['suites'][sname] = m_strict\n"

@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import os
 import shlex
 import statistics
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -108,7 +110,7 @@ def evaluate_predictions(
     repair_total = 0
     repair_ok = 0
 
-    for rec in records:
+    def _validate_one(rec: dict[str, Any]) -> tuple[dict[str, Any], str, str, bool, list[str], Any, Any, Any]:
         raw = strip_think_tags(str(rec.get("raw_output", "")))
         instr = str(rec.get("instruction", rec.get("nl", "")))
         exp_ans = bool(rec.get("expected_answerable", True))
@@ -118,21 +120,34 @@ def evaluate_predictions(
             exp_risk = classify_risk(golds[0])
         task_type = str(rec.get("task_type", "generate"))
 
-        parsed_strict, _ = validate_output(
-            raw,
-            instruction=instr,
-            allow_fence_fallback=False,
-            run_shellcheck=False,
-        )
-        if parsed_strict is not None:
-            strict_json_valid += 1
-
         parsed, val = validate_output(
             raw,
             instruction=instr,
             allow_fence_fallback=allow_fence_fallback,
             run_shellcheck=True,
         )
+        if allow_fence_fallback:
+            parsed_strict, _ = validate_output(
+                raw,
+                instruction=instr,
+                allow_fence_fallback=False,
+                run_shellcheck=False,
+            )
+            strict_ok = parsed_strict is not None
+        else:
+            strict_ok = parsed is not None
+        return rec, instr, task_type, exp_ans, golds, exp_risk, strict_ok, (parsed, val)
+
+    if len(records) > 20:
+        max_workers = min(8, os.cpu_count() or 4)
+        with ThreadPoolExecutor(max_workers=max_workers) as pool:
+            validated_rows = list(pool.map(_validate_one, records))
+    else:
+        validated_rows = [_validate_one(r) for r in records]
+
+    for rec, instr, task_type, exp_ans, golds, exp_risk, strict_ok, (parsed, val) in validated_rows:
+        if strict_ok:
+            strict_json_valid += 1
         if parsed is not None:
             json_valid += 1
 
