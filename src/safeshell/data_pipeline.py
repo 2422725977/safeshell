@@ -552,7 +552,7 @@ def _fetch_hf_parquet_urls(repo: str, config: str, split: str) -> list[str]:
 
 
 def _load_hf_split(repo: str, config: str = "default", split: str = "train", loader: Any = None) -> Any:
-    """Load an HF dataset split with automatic Parquet fallback when legacy scripts fail."""
+    """Load an HF dataset split with automatic Parquet fallback on script/schema errors."""
     if loader is None:
         from datasets import load_dataset
         loader = load_dataset
@@ -561,9 +561,8 @@ def _load_hf_split(repo: str, config: str = "default", split: str = "train", loa
         if config == "default":
             return loader(repo, split=split)
         return loader(repo, config, split=split)
-    except RuntimeError as exc:
-        if "Dataset scripts are no longer supported" not in str(exc):
-            raise
+    except Exception as exc:
+        print(f"[HF fallback] {repo} ({config}/{split}) -> Parquet ({type(exc).__name__})")
         parquet_urls = _fetch_hf_parquet_urls(repo, config=config, split=split)
         return loader("parquet", data_files=parquet_urls, split="train")
 
