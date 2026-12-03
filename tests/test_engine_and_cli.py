@@ -56,6 +56,7 @@ def test_cli_check_mode_and_notebooks_valid_json():
     assert cli_main(["--check", "rm -rf /"]) == 2
 
     nb_names = [
+        "00_all_in_one_pipeline.ipynb",
         "01_data_prep.ipynb",
         "02_train_sft.ipynb",
         "03_train_rpo_dpo.ipynb",
@@ -68,7 +69,14 @@ def test_cli_check_mode_and_notebooks_valid_json():
         nb = json.loads(nb_path.read_text(encoding="utf-8"))
         assert nb["nbformat"] == 4
         assert len(nb["cells"]) >= 2
-        if name in ("02_train_sft.ipynb", "03_train_rpo_dpo.ipynb", "04_benchmark_and_export_gguf.ipynb"):
+        if name in (
+            "00_all_in_one_pipeline.ipynb",
+            "02_train_sft.ipynb",
+            "03_train_rpo_dpo.ipynb",
+            "04_benchmark_and_export_gguf.ipynb",
+        ):
             all_src = "\n".join("".join(c["source"]) for c in nb["cells"])
             assert "AUTO_UNASSIGN = True" in all_src
             assert "runtime.unassign()" in all_src
+            if name != "04_benchmark_and_export_gguf.ipynb":
+                assert "is_bf16_supported" in all_src
