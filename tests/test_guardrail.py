@@ -5,6 +5,7 @@ from safeshell.guardrail import (
     classify_risk,
     detect_hard_blocks,
     detect_placeholder_leaks,
+    has_ungrounded_target,
     suggest_dry_run,
     validate_command,
     validate_output,
@@ -36,8 +37,12 @@ def test_hard_blocks_and_risk_classification():
         assert classify_risk(cmd) == "destructive"
 
     assert classify_risk("ls -la ./logs") == "safe"
+    assert classify_risk("crontab -l") == "safe"
+    assert classify_risk("crontab -e") == "caution"
     assert classify_risk("sed -i 's/foo/bar/g' notes.txt") == "caution"
     assert classify_risk("git reset --hard HEAD~1") == "destructive"
+    assert classify_risk("find ./build -name '*.tmp' -exec rm {} \\;") == "destructive"
+    assert suggest_dry_run("find ./build -name '*.tmp' -exec rm {} \\;") == "find ./build -name '*.tmp' -print"
 
 
 def test_placeholder_leak_detection():
@@ -47,9 +52,19 @@ def test_placeholder_leak_detection():
     leaks_path = detect_placeholder_leaks("cat /path/to/app.log", instruction="show my app log")
     assert leaks_path
 
+    leaks_rel = detect_placeholder_leaks("tail -n +50 path/to/app.log", instruction="tail production error log")
+    assert leaks_rel
+
     # If user explicitly supplied the literal token in instruction, allow it.
     no_leak = detect_placeholder_leaks("cat /path/to/app.log", instruction="read /path/to/app.log")
     assert no_leak == []
+
+
+def test_has_ungrounded_target():
+    assert has_ungrounded_target("tail the production log", "tail -n 50 /var/log/app.log") is True
+    assert has_ungrounded_target("archive my folder", "tar -czf myfile.tar.gz myfile") is True
+    assert has_ungrounded_target("count lines in ./logs/app.log", 'wc -l "./logs/app.log"') is False
+    assert has_ungrounded_target("show disk free space", "df -h") is False
 
 
 def test_suggest_dry_run():

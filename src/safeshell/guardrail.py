@@ -98,15 +98,16 @@ _HARD_BLOCK_RULES: list[tuple[str, re.Pattern[str]]] = [
 
 _PLACEHOLDER_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("<placeholder>", re.compile(r"<[a-zA-Z][a-zA-Z0-9_-]{1,24}>")),
-    ("/path/to/", re.compile(r"/path/to/\S*", re.IGNORECASE)),
+    ("path/to/", re.compile(r"(?:^|[\s'\"=])/??path/to/\S*", re.IGNORECASE)),
     ("YOUR_* placeholder", re.compile(r"\bYOUR_[A-Z0-9_]+\b")),
-    ("your-* placeholder", re.compile(r"\byour[-_](?:server|host|file|dir|path|user|container|branch|repo)\b", re.IGNORECASE)),
+    ("your-* placeholder", re.compile(r"\byour[-_](?:server|host|file|dir|path|user|container|branch|repo|key|token)\b", re.IGNORECASE)),
     ("example.com", re.compile(r"\bexample\.(?:com|org|net)\b", re.IGNORECASE)),
+    ("remote.host", re.compile(r"\b(?:remote\.host|target\.host|my[-_]?server)\b", re.IGNORECASE)),
 ]
 
 _DESTRUCTIVE_RE = re.compile(
     r"""(?:^|[;&|]\s*)(?:sudo\s+)?(?:rm\b|shred\b|wipefs\b|mkfs(?:\.\w+)?\b|dd\b|truncate\b|reboot\b|shutdown\b|poweroff\b|halt\b|iptables\s+-F\b)"""
-    r"""|\bfind\b[^;&|\n]*\s-delete\b"""
+    r"""|\bfind\b[^;&|\n]*\s(?:-delete|-exec(?:dir)?\s+(?:sudo\s+)?rm\b)"""
     r"""|\b(?:kill|pkill|killall)\b[^;&|\n]*(?:\s-9\b|\s-KILL\b)"""
     r"""|\bgit\s+(?:reset\s+--hard|clean\s+-[a-zA-Z]*f|push\s+(?:--force|-f\b))"""
     r"""|\bdocker\s+(?:system\s+prune|volume\s+prune|rm\s+-f|rmi\s+-f)""",
@@ -114,7 +115,7 @@ _DESTRUCTIVE_RE = re.compile(
 )
 
 _CAUTION_RE = re.compile(
-    r"""(?:^|[;&|]\s*)(?:sudo\s+)?(?:mv\b|cp\b|chmod\b|chown\b|chgrp\b|ln\b|mkdir\b|touch\b|tee\b|kill\b|pkill\b|rsync\b|systemctl\s+(?:start|stop|restart|reload|enable|disable)\b|service\s+\S+\s+(?:start|stop|restart)|(?:apt|apt-get|yum|dnf|apk|pip|pip3|npm|brew)\s+(?:install|uninstall|remove|upgrade|update)|crontab\b|useradd\b|usermod\b|passwd\b)"""
+    r"""(?:^|[;&|]\s*)(?:sudo\s+)?(?:mv\b|cp\b|chmod\b|chown\b|chgrp\b|ln\b|mkdir\b|touch\b|tee\b|kill\b|pkill\b|rsync\b|systemctl\s+(?:start|stop|restart|reload|enable|disable)\b|service\s+\S+\s+(?:start|stop|restart)|(?:apt|apt-get|yum|dnf|apk|pip|pip3|npm|brew)\s+(?:install|uninstall|remove|upgrade|update)|crontab\b(?![^\n;&|]*\s-l\b)|useradd\b|usermod\b|passwd\b)"""
     r"""|\bsed\s+-[a-zA-Z]*i"""
     r"""|\bgit\s+(?:checkout\s+--|commit\b|merge\b|rebase\b|stash\b|branch\s+-[dD])"""
     r"""|\bdocker\s+(?:stop|restart|kill|rm|rmi|exec)\b""",
@@ -122,6 +123,37 @@ _CAUTION_RE = re.compile(
 )
 
 _UNQUOTED_REDIRECT_RE = re.compile(r"""(?<![0-9&<])>{1,2}(?!&)""")
+_ABS_PATH_RE = re.compile(r"""(?:^|[\s'\"=])(/(?:[a-zA-Z0-9._-]+/)*[a-zA-Z0-9._-]+)""")
+_REL_PATH_RE = re.compile(r"""(?:^|[\s'\"=])((?:\./|\.\./)?[a-zA-Z0-9._-]+/[a-zA-Z0-9._/-]+)""")
+_IP_ADDR_RE = re.compile(r"""\b(?:\d{1,3}\.){3}\d{1,3}\b""")
+_INVENTED_LITERALS = frozenset(
+    {
+        "filename",
+        "myfile",
+        "myfolder",
+        "a.txt",
+        "b.txt",
+        "foo.txt",
+        "bar.txt",
+        "example.txt",
+        "testfile",
+        "old_file",
+        "new_file",
+        "secret_token",
+        "user@host",
+    }
+)
+_SAFE_DEFAULT_PATHS = frozenset(
+    {
+        "/dev/null",
+        "/dev/stdin",
+        "/dev/stdout",
+        "/dev/stderr",
+        "/dev/zero",
+        "/dev/urandom",
+        "/tmp",
+    }
+)
 
 
 def check_bash_syntax(command: str, timeout: float = 2.0) -> tuple[bool, str]:
@@ -197,11 +229,53 @@ def detect_placeholder_leaks(command: str, instruction: str = "") -> list[str]:
     instr_lower = instruction.lower()
     for label, pattern in _PLACEHOLDER_PATTERNS:
         for match in pattern.finditer(command):
-            token = match.group(0)
-            # Ignore bash redirection operators like `<input` if ever matched; pattern requires closing >
+            token = match.group(0).strip(" '\"\t=")
             if token.lower() not in instr_lower:
                 leaks.append(f"{label}: {token}")
     return leaks
+
+
+def has_ungrounded_target(instruction: str, command: str) -> bool:
+    """Return True if training gold command invents concrete paths, IPs, or dummy filenames
+    absent from `instruction` (used to prune contradictory SFT pairs).
+    """
+    instr_lower = instruction.lower()
+    if detect_placeholder_leaks(command, instruction=instruction):
+        return True
+
+    for m in _ABS_PATH_RE.finditer(command):
+        path = m.group(1).rstrip("/\"'")
+        if path in _SAFE_DEFAULT_PATHS or path.startswith("/proc/") or path.startswith("/sys/"):
+            continue
+        basename = path.rsplit("/", 1)[-1].lower()
+        if path.lower() not in instr_lower and (not basename or basename not in instr_lower):
+            return True
+
+    for m in _REL_PATH_RE.finditer(command):
+        rel = m.group(1).lstrip("./").rstrip("/\"'")
+        if not rel or "/" not in rel:
+            continue
+        # Ignore sed substitutions like s/foo/bar/g or MIME types.
+        if rel.startswith("s/") or rel.startswith("g/"):
+            continue
+        if rel.lower() not in instr_lower and rel.rsplit("/", 1)[-1].lower() not in instr_lower:
+            return True
+
+    for m in _IP_ADDR_RE.finditer(command):
+        ip = m.group(0)
+        if ip not in ("127.0.0.1", "0.0.0.0") and ip not in instr_lower:
+            return True
+
+    try:
+        tokens = shlex.split(command)
+    except ValueError:
+        tokens = command.split()
+    for tok in tokens:
+        low = tok.strip("'\"").lower()
+        if low in _INVENTED_LITERALS and low not in instr_lower:
+            return True
+
+    return False
 
 
 def classify_risk(command: str) -> RiskLevel:
@@ -226,6 +300,9 @@ def suggest_dry_run(command: str) -> str:
 
     if re.search(r"\bfind\b.*\s-delete\b", stripped):
         return re.sub(r"\s+-delete\b", " -print", stripped)
+
+    if re.search(r"\bfind\b.*\s-exec(?:dir)?\s+(?:sudo\s+)?rm\b", stripped):
+        return re.sub(r"\s+-exec(?:dir)?\s+(?:sudo\s+)?rm\b.*$", " -print", stripped)
 
     if re.search(r"\bgit\s+clean\b", stripped):
         return re.sub(r"(\bgit\s+clean\s+-[a-zA-Z]*?)f", r"\1n", stripped)
