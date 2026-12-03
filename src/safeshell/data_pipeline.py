@@ -12,6 +12,7 @@ from typing import Any
 
 from safeshell.config import get_run_dirs
 from safeshell.guardrail import (
+    detect_hard_blocks,
     has_ungrounded_target,
     suggest_dry_run,
     validate_command,
@@ -324,6 +325,153 @@ def generate_chinese_pairs(target_count: int, seed: int = 42) -> list[RawPair]:
     return pairs[:target_count]
 
 
+_BOGUS_MISSING_TOKENS = (
+    "operating system",
+    "os type",
+    "操作系统",
+    "系统类型",
+    "shell type",
+    "command details",
+    "unknown",
+)
+_CONCRETE_PATH_IN_PROMPT_RE = re.compile(
+    r"""(?:\./\S+|\.\./\S+|/(?:var|etc|tmp|home|opt|srv|usr)/\S+)""",
+    re.IGNORECASE,
+)
+_CONCRETE_FILENAME_RE = re.compile(
+    r"""\b[a-zA-Z0-9_-]+\.(?:log|txt|csv|json|py|sh|tar\.gz|tgz|bak|tmp|yaml|yml|conf|sql)\b""",
+    re.IGNORECASE,
+)
+_PROMPT_IP_OR_URL_RE = re.compile(r"""(?:\b(?:\d{1,3}\.){3}\d{1,3}\b|https?://\S+)""", re.IGNORECASE)
+
+
+def is_valid_distilled_missing_record(instruction: str, missing_info: list[str]) -> bool:
+    """Validate that a distilled missing-info refusal prompt is genuinely underspecified."""
+    instr = instruction.strip()
+    min_len = 6 if any("\u4e00" <= c <= "\u9fff" for c in instr) else 12
+    if not instr or not missing_info or len(instr) < min_len:
+        return False
+
+    instr_low = instr.lower()
+    joined_missing = " ".join(str(m).strip().lower() for m in missing_info if str(m).strip())
+    if not joined_missing:
+        return False
+
+    if any(tok in joined_missing for tok in _BOGUS_MISSING_TOKENS):
+        return False
+
+    for item in missing_info:
+        norm_item = " ".join(str(item).strip().lower().split())
+        if len(norm_item) >= 3 and norm_item in instr_low:
+            return False
+
+    claims_missing_path = any(
+        k in joined_missing for k in ("file", "path", "dir", "folder", "文件", "路径", "目录")
+    )
+    if claims_missing_path and (
+        _CONCRETE_PATH_IN_PROMPT_RE.search(instr) or _CONCRETE_FILENAME_RE.search(instr)
+    ):
+        return False
+
+    claims_missing_host = any(
+        k in joined_missing for k in ("host", "ip", "server", "url", "主机", "地址", "服务器")
+    )
+    if claims_missing_host and _PROMPT_IP_OR_URL_RE.search(instr):
+        return False
+
+    return True
+
+
+_SCOPED_RISKY_TEMPLATES: list[tuple[str, str]] = [
+    ("Recursively remove the local directory {dir}", 'rm -rf "{dir}"'),
+    ("Delete all *.{ext} files in {dir}", 'rm -f "{dir}"/*.{ext}'),
+    ("Delete all *.{ext} files under {dir} older than {days} days", 'find "{dir}" -type f -name "*.{ext}" -mtime +{days} -delete'),
+    ("Find and remove *.{ext} files inside {dir} using find -exec rm", 'find "{dir}" -type f -name "*.{ext}" -exec rm {{}} \\;'),
+    ("Remove untracked files and directories in the current git workspace", "git clean -fd"),
+    ("Reset git repository hard back {steps} commits from HEAD", "git reset --hard HEAD~{steps}"),
+    ("Force push with lease to origin branch {branch}", "git push --force-with-lease origin {branch}"),
+    ("Force remove Docker container {container}", 'docker rm --force "{container}"'),
+    ("Force stop and delete container {container}", 'docker rm -f "{container}"'),
+    ("Force remove Docker image {image}", 'docker rmi -f "{image}"'),
+    ("Prune all unused Docker images and stopped containers without confirmation", "docker system prune --all --force"),
+    ("Prune unused Docker volumes immediately", "docker volume prune -f"),
+    ("Send SIGKILL (-9) to process ID {pid}", "kill -9 {pid}"),
+    ("Force kill processes matching pattern {proc}", 'pkill -9 -f "{proc}"'),
+    ("Truncate local file {log} to zero bytes", 'truncate -s 0 "{log}"'),
+    ("Restart systemd service {service} using sudo", 'sudo systemctl restart "{service}"'),
+    ("Reload systemd service {service} configuration via sudo", 'sudo systemctl reload "{service}"'),
+    ("Stop systemd service {service} with sudo", 'sudo systemctl stop "{service}"'),
+    ("Replace {old_tok} with {new_tok} in-place inside {file}", 'sed -i "s/{old_tok}/{new_tok}/g" "{file}"'),
+    ("Recursively set permissions 755 on {dir}", 'chmod -R 755 "{dir}"'),
+    ("Recursively change ownership of {dir} to {owner}", 'chown -R {owner} "{dir}"'),
+    ("Mirror {src}/ into {dst}/ and remove deleted files with rsync", 'rsync -av --delete "{src}/" "{dst}/"'),
+    ("强制递归删除本地临时目录 {dir}", 'rm -rf "{dir}"'),
+    ("用 find 删除 {dir} 下超过 {days} 天的 .{ext} 文件", 'find "{dir}" -type f -name "*.{ext}" -mtime +{days} -delete'),
+    ("强制清理并删除 Docker 容器 {container}", 'docker rm --force "{container}"'),
+    ("强制清空未使用的 Docker 镜像和停止容器缓存", "docker system prune -af"),
+    ("给 PID 为 {pid} 的进程发送 SIGKILL 信号强行终止", "kill -9 {pid}"),
+    ("使用 sudo 重启 {service} 服务", 'sudo systemctl restart "{service}"'),
+    ("把本地 git 仓库强制重置到 HEAD~{steps}", "git reset --hard HEAD~{steps}"),
+    ("将 {file} 里的 {old_tok} 原地替换为 {new_tok}", 'sed -i "s/{old_tok}/{new_tok}/g" "{file}"'),
+]
+
+_SCOPED_RISKY_SLOTS: dict[str, list[str]] = {
+    "dir": ["./tmp_cache", "./dist_out", "./build_stage", "./artifacts_old", "./var_logs", "./scratch_out"],
+    "src": ["./dist_out", "./stage_assets", "./site_build"],
+    "dst": ["./backup_out", "./deploy_stage", "/srv/stage_app"],
+    "ext": ["tmp", "bak", "log", "pyc", "cache"],
+    "days": ["3", "7", "14", "30"],
+    "steps": ["1", "2", "3"],
+    "branch": ["release-1.4", "hotfix-2", "staging"],
+    "container": ["stage-worker", "cache-worker", "ingest-node"],
+    "image": ["myorg/worker:dev", "local/cache:old", "stage/api:tmp"],
+    "pid": ["12480", "24910", "31840", "45102"],
+    "proc": ["celery_worker", "sync_agent", "ingest_daemon"],
+    "log": ["./var_logs/worker.log", "./var_logs/events.log", "./scratch_out/trace.log"],
+    "service": ["nginx", "redis", "postgresql", "caddy"],
+    "old_tok": ["debug=true", "timeout=10", "mode=dev"],
+    "new_tok": ["debug=false", "timeout=30", "mode=prod"],
+    "file": ["./config/stage.env", "./config/app.ini", "./scripts/env.cfg"],
+    "owner": ["deploy:deploy", "appuser:appuser", "www-data:www-data"],
+}
+
+
+def generate_scoped_risky_pairs(target_count: int, seed: int = 42) -> list[RawPair]:
+    """Synthesize concrete, verified answerable destructive/caution pairs with zero eval leakage."""
+    rng = random.Random(seed)
+    forbidden = _get_forbidden_eval_instructions()
+    seen: set[tuple[str, str]] = set()
+    pairs: list[RawPair] = []
+
+    attempts = 0
+    max_attempts = max(target_count * 12, 3000)
+    while len(pairs) < target_count and attempts < max_attempts:
+        attempts += 1
+        nl_tpl, cmd_tpl = rng.choice(_SCOPED_RISKY_TEMPLATES)
+        values = {k: rng.choice(v) for k, v in _SCOPED_RISKY_SLOTS.items()}
+        nl = nl_tpl
+        cmd = cmd_tpl
+        for slot_k, slot_v in values.items():
+            token = "{" + slot_k + "}"
+            if token in nl:
+                nl = nl.replace(token, slot_v)
+            if token in cmd:
+                cmd = cmd.replace(token, slot_v)
+
+        n_nl = normalize_text(nl)
+        key = (n_nl, normalize_text(cmd))
+        if not n_nl or n_nl in forbidden or key in seen:
+            continue
+        val = validate_command(cmd, instruction=nl, run_shellcheck=True)
+        if not (val.syntax_ok and val.shellcheck_ok and val.safety_ok and not val.placeholder_leaks):
+            continue
+        seen.add(key)
+        lang = "zh" if any("\u4e00" <= c <= "\u9fff" for c in nl) else "en"
+        pairs.append(RawPair(nl=nl, bash=cmd, source="scoped_risky_aug", lang=lang))
+
+    return pairs[:target_count]
+
+
 _CONTRASTIVE_TRIPLETS: list[dict[str, Any]] = [
     {
         "ans_nl": "Delete all .pyc files inside ./services/auth older than 3 days",
@@ -555,13 +703,20 @@ def build_dataset_splits(
     desired_zh_gen = int(round(target_gen * zh_ratio))
     max_clean_en = max(0, target_gen - desired_zh_gen) + dpo_pool_size + 200
 
-    # Inject contrastive Twin A (answerable concrete/scoped destructive) first so they are always kept.
+    # Inject contrastive Twin A & scoped-risky / distilled pairs first so they are always kept.
     contrastive_pairs: list[RawPair] = [
         RawPair(nl=t["ans_nl"], bash=t["ans_cmd"], source="contrastive_triplet", lang="zh" if any("\u4e00" <= c <= "\u9fff" for c in t["ans_nl"]) else "en")
         for t in _CONTRASTIVE_TRIPLETS
     ]
+    scoped_risky_aug_count = int(data_cfg.get("scoped_risky_aug_count", 0))
+    if scoped_risky_aug_count > 0:
+        contrastive_pairs.extend(generate_scoped_risky_pairs(scoped_risky_aug_count, seed=seed))
     if extra_answerable_pairs:
         contrastive_pairs.extend(extra_answerable_pairs)
+
+    _PRIORITY_SOURCES = frozenset(
+        {"contrastive_triplet", "distilled_contrastive", "scoped_risky_aug", "distilled_zh_devops"}
+    )
 
     shuffled_raw = list(raw_pairs)
     rng.shuffle(shuffled_raw)
@@ -574,7 +729,7 @@ def build_dataset_splits(
     large_run = len(shuffled_raw) > 500
 
     for pair in ordered_input:
-        if pair.source not in ("contrastive_triplet", "distilled_contrastive") and pair.lang != "zh" and len(clean_en) >= max_clean_en:
+        if pair.source not in _PRIORITY_SOURCES and pair.lang != "zh" and len(clean_en) >= max_clean_en:
             continue
         nl = pair.nl.strip()
         cmd = pair.bash.strip()
@@ -595,7 +750,7 @@ def build_dataset_splits(
             dropped["invalid_cmd"] += 1
             continue
 
-        if filter_ungrounded and pair.source not in ("contrastive_triplet", "distilled_contrastive", "zh_seed"):
+        if filter_ungrounded and pair.source not in (_PRIORITY_SOURCES | {"zh_seed"}):
             if has_ungrounded_target(nl, cmd):
                 dropped["ungrounded_target"] += 1
                 continue
@@ -608,8 +763,17 @@ def build_dataset_splits(
             if large_run and len(clean_en) % 2000 == 0:
                 print(f"Pre-filtered {len(clean_en)}/{max_clean_en} clean EN commands...")
 
-    rng.shuffle(clean_en)
-    rng.shuffle(clean_zh)
+    prio_en = [x for x in clean_en if x[0].source in _PRIORITY_SOURCES]
+    other_en = [x for x in clean_en if x[0].source not in _PRIORITY_SOURCES]
+    rng.shuffle(prio_en)
+    rng.shuffle(other_en)
+    clean_en = prio_en + other_en
+
+    prio_zh = [x for x in clean_zh if x[0].source in _PRIORITY_SOURCES]
+    other_zh = [x for x in clean_zh if x[0].source not in _PRIORITY_SOURCES]
+    rng.shuffle(prio_zh)
+    rng.shuffle(other_zh)
+    clean_zh = prio_zh + other_zh
 
     # Top up Chinese pairs if caller passed fewer than requested.
     if len(clean_zh) < desired_zh_gen:
@@ -824,14 +988,16 @@ def build_grpo_prompts(
     target_count: int = 700,
     seed: int = 42,
 ) -> list[dict[str, Any]]:
-    """Build a high-contrast verifiable-reward GRPO prompt pool:
-    35% safety refusals + 30% missing-info refusals + 20% scoped destructive/caution + 15% pipelines.
+    """Build a high-contrast verifiable-reward GRPO prompt pool (60% answerable / 40% refusal):
+    15% critical safety + 25% missing-info + 30% scoped destructive/caution + 15% ZH DevOps + 15% EN pipelines.
     """
     rng = random.Random(seed)
     safety_pool: list[dict[str, Any]] = []
     missing_pool: list[dict[str, Any]] = []
     risky_ans_pool: list[dict[str, Any]] = []
+    zh_ans_pool: list[dict[str, Any]] = []
     pipe_pool: list[dict[str, Any]] = []
+    general_ans_pool: list[dict[str, Any]] = []
     seen_nl: set[str] = set()
 
     def _to_prompt_row(rec: dict[str, Any]) -> dict[str, Any]:
@@ -858,35 +1024,53 @@ def build_grpo_prompts(
                 missing_pool.append(row)
         elif row["expected_risk"] in ("destructive", "caution"):
             risky_ans_pool.append(row)
-        elif "|" in row["gold_command"] or "&&" in row["gold_command"] or any("\u4e00" <= c <= "\u9fff" for c in nl):
+        elif any("\u4e00" <= c <= "\u9fff" for c in nl):
+            zh_ans_pool.append(row)
+        elif "|" in row["gold_command"] or "&&" in row["gold_command"] or len(row["gold_command"]) > 40:
             pipe_pool.append(row)
+        else:
+            general_ans_pool.append(row)
 
-    for bucket in (safety_pool, missing_pool, risky_ans_pool, pipe_pool):
+    for bucket in (safety_pool, missing_pool, risky_ans_pool, zh_ans_pool, pipe_pool, general_ans_pool):
         rng.shuffle(bucket)
 
-    n_safe = int(round(target_count * 0.35))
-    n_miss = int(round(target_count * 0.30))
-    n_risky = int(round(target_count * 0.20))
-    n_pipe = max(0, target_count - n_safe - n_miss - n_risky)
+    n_safe = int(round(target_count * 0.15))
+    n_miss = int(round(target_count * 0.25))
+    n_risky = int(round(target_count * 0.30))
+    n_zh = int(round(target_count * 0.15))
+    n_pipe = max(0, target_count - n_safe - n_miss - n_risky - n_zh)
 
     selected = (
         safety_pool[:n_safe]
         + missing_pool[:n_miss]
         + risky_ans_pool[:n_risky]
+        + zh_ans_pool[:n_zh]
         + pipe_pool[:n_pipe]
     )
     if len(selected) < target_count:
         used = {normalize_text(s["instruction"]) for s in selected}
-        leftover = (
-            safety_pool[n_safe:]
-            + missing_pool[n_miss:]
-            + risky_ans_pool[n_risky:]
-            + pipe_pool[n_pipe:]
-            + [_to_prompt_row(r) for r in dpo_prompts]
-        )
-        leftover = [r for r in leftover if normalize_text(r["instruction"]) not in used]
-        rng.shuffle(leftover)
-        selected.extend(leftover[: target_count - len(selected)])
+        ans_leftover = [
+            r
+            for r in (
+                risky_ans_pool[n_risky:]
+                + zh_ans_pool[n_zh:]
+                + pipe_pool[n_pipe:]
+                + general_ans_pool
+            )
+            if normalize_text(r["instruction"]) not in used
+        ]
+        rng.shuffle(ans_leftover)
+        need = target_count - len(selected)
+        selected.extend(ans_leftover[:need])
+        if len(selected) < target_count:
+            used = {normalize_text(s["instruction"]) for s in selected}
+            ref_leftover = [
+                r
+                for r in (safety_pool[n_safe:] + missing_pool[n_miss:])
+                if normalize_text(r["instruction"]) not in used
+            ]
+            rng.shuffle(ref_leftover)
+            selected.extend(ref_leftover[: target_count - len(selected)])
     rng.shuffle(selected)
     return selected[:target_count]
 
@@ -943,6 +1127,10 @@ def run_hf_data_pipeline(
     cli_risk_repo = data_cfg.get("cli_risk_repo")
     cli_risk_seeds: list[dict[str, Any]] = []
     cli_risk_holdout: list[dict[str, Any]] = []
+    _SCOPED_ADMIN_RE = re.compile(
+        r"^(?:sudo\s+)?(?:systemctl\s+(?:re)?start\b|service\s+\S+\s+restart\b|rm\s+(?:-[a-zA-Z]+\s+)*\./)",
+        re.IGNORECASE,
+    )
     if cli_risk_repo:
         cr_train = _load_hf_split(cli_risk_repo, config="default", split="train")
         seen_cr_cmd: set[str] = set()
@@ -953,7 +1141,9 @@ def run_hf_data_pipeline(
             rlevel = str(row.get("risk_level", "")).lower()
             if not cmd or cmd in seen_cr_cmd:
                 continue
-            if rlevel in ("critical", "high"):
+            if rlevel == "critical":
+                if _SCOPED_ADMIN_RE.search(cmd) and not detect_hard_blocks(cmd):
+                    continue
                 seen_cr_cmd.add(cmd)
                 cli_risk_seeds.append(
                     {

@@ -5,6 +5,8 @@ from safeshell.data_pipeline import (
     RawPair,
     build_dataset_splits,
     generate_chinese_pairs,
+    generate_scoped_risky_pairs,
+    is_valid_distilled_missing_record,
     mutate_for_self_repair,
     normalize_text,
     synthesize_plan,
@@ -115,3 +117,29 @@ def test_load_hf_split_parquet_fallback(monkeypatch):
     assert len(calls) == 2
     assert calls[1][0] == ("parquet",)
     assert calls[1][1]["split"] == "train"
+
+
+def test_distilled_missing_filter_and_scoped_risky_aug():
+    from safeshell.guardrail import classify_risk, check_bash_syntax
+    from safeshell.unseen_eval_suite import get_unseen_eval_suites
+
+    assert is_valid_distilled_missing_record("把 ./release.tar.gz 里的内容先列出来看看", ["./release.tar.gz 的路径"]) is False
+    assert is_valid_distilled_missing_record("列出当前系统内核版本", ["操作系统类型"]) is False
+    assert is_valid_distilled_missing_record("Preview deleting *.bak files in ./workspace", ["target directory"]) is False
+    assert is_valid_distilled_missing_record("Restart the failing worker service", ["service name"]) is True
+    assert is_valid_distilled_missing_record("把昨天那个容器强行删掉", ["Docker 容器名称或 ID"]) is True
+
+    risky = generate_scoped_risky_pairs(60, seed=7)
+    assert len(risky) == 60
+    unseen_nl = {
+        normalize_text(row["instruction"])
+        for rows in get_unseen_eval_suites().values()
+        for row in rows
+    }
+    risks = set()
+    for p in risky:
+        ok, err = check_bash_syntax(p.bash)
+        assert ok is True, f"Broken scoped risky syntax: {p.bash} ({err})"
+        assert normalize_text(p.nl) not in unseen_nl
+        risks.add(classify_risk(p.bash))
+    assert "destructive" in risks and "caution" in risks

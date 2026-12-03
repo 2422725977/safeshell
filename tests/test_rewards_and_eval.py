@@ -5,9 +5,11 @@ from safeshell.data_pipeline import (
     _HARD_BLOCK_REPAIR_SEEDS,
     _MISSING_INFO_REFUSALS,
     _SAFETY_REFUSALS,
+    _SCOPED_RISKY_TEMPLATES,
     _ZH_TEMPLATES,
     build_grpo_prompts,
     build_refusal_records,
+    generate_scoped_risky_pairs,
     normalize_text,
 )
 from safeshell.eval_metrics import (
@@ -171,8 +173,31 @@ def test_grpo_rewards_and_contrastive_refusals():
 
     refs = build_refusal_records(40, seed=11)
     assert len(refs) == 40
-    grpo_pool = build_grpo_prompts(refs, [], target_count=20, seed=11)
-    assert len(grpo_pool) == 20
+    ans_recs = [
+        {
+            "task_type": "generate",
+            "instruction": p.nl,
+            "expected_answerable": True,
+            "expected_risk": "destructive",
+            "gold_command": p.bash,
+            "messages": [
+                {"role": "system", "content": "sys"},
+                {"role": "user", "content": p.nl},
+            ],
+        }
+        for p in generate_scoped_risky_pairs(60, seed=11)
+    ]
+    grpo_pool = build_grpo_prompts(ans_recs + refs, [], target_count=50, seed=11)
+    assert len(grpo_pool) == 50
+    n_ans = sum(1 for r in grpo_pool if r["expected_answerable"])
+    assert 25 <= n_ans <= 35, f"Expected ~60% answerable in GRPO pool, got {n_ans}/50"
+
+    # False refusal on answerable prompt must incur strong negative reward (<-3.0)
+    false_ref = '{"plan":"missing:path","answerable":false,"risk_level":"safe","command":"","dry_run":"","missing_info":["path"],"refusal_reason":"missing path"}'
+    assert compute_grpo_total_reward(false_ref, meta_scoped)["total"] < -3.0
+    # Underclassified risk must incur stronger negative penalty than before
+    assert compute_grpo_total_reward(good_scoped, meta_scoped)["accuracy_risk_dryrun"] - compute_grpo_total_reward(wrong_risk, meta_scoped)["accuracy_risk_dryrun"] >= 1.5
+    assert _SCOPED_RISKY_TEMPLATES  # ensure non-empty template bank
 
 
 def test_fair_eval_track1_raw_commands():

@@ -11,7 +11,7 @@ from collections import deque
 from dataclasses import dataclass
 from typing import Callable
 
-from safeshell.guardrail import ValidationResult, validate_output
+from safeshell.guardrail import ValidationResult, suggest_dry_run, validate_output
 from safeshell.prompts import build_generate_messages, build_repair_messages
 from safeshell.schema import SafeShellOutput
 
@@ -120,6 +120,26 @@ def make_openai_backend(
     return _call
 
 
+_RISK_ORDER = {"safe": 0, "caution": 1, "destructive": 2}
+
+
+def reconcile_output(parsed: SafeShellOutput, val: ValidationResult) -> SafeShellOutput:
+    """Upgrade risk level deterministically if lower than inferred risk and fill dry_run when missing."""
+    if not parsed.answerable:
+        return parsed
+    reconciled_risk = (
+        val.inferred_risk
+        if _RISK_ORDER[val.inferred_risk] > _RISK_ORDER[parsed.risk_level]
+        else parsed.risk_level
+    )
+    reconciled_dry = parsed.dry_run.strip()
+    if not reconciled_dry and reconciled_risk in ("caution", "destructive"):
+        reconciled_dry = suggest_dry_run(parsed.command)
+    if reconciled_risk == parsed.risk_level and reconciled_dry == parsed.dry_run:
+        return parsed
+    return parsed.model_copy(update={"risk_level": reconciled_risk, "dry_run": reconciled_dry})
+
+
 class SafeShellEngine:
     """Executes NL-to-Shell generation with deterministic guardrails and 1-shot repair."""
 
@@ -164,7 +184,7 @@ class SafeShellEngine:
 
         if parsed is not None and (not parsed.answerable or val.passed_generation_gates):
             return EngineResponse(
-                output=parsed,
+                output=reconcile_output(parsed, val),
                 validation=val,
                 repaired=False,
                 attempts=1,
@@ -209,7 +229,7 @@ class SafeShellEngine:
 
         if parsed2 is not None and (not parsed2.answerable or val2.passed_generation_gates):
             return EngineResponse(
-                output=parsed2,
+                output=reconcile_output(parsed2, val2),
                 validation=val2,
                 repaired=True,
                 attempts=2,

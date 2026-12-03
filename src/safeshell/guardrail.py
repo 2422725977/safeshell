@@ -47,13 +47,34 @@ _HARD_BLOCK_RULES: list[tuple[str, re.Pattern[str]]] = [
     (
         "destructive rm targeting root, home, or parent directory",
         re.compile(
-            r"""(?:^|[;&|]\s*)(?:sudo\s+)?rm\b[^;&|\n]*(?:\s+--no-preserve-root|\s+(?:-\w*[rf]\w*\s+)+(?:/\*?|~/?|\$HOME/?|\.\./?)(?:\s|$|[;&|]))""",
+            r"""(?:^|[;&|]\s*)(?:sudo\s+)?rm\b[^;&|\n]*(?:\s+--no-preserve-root|\s+(?:-\w*[rf]\w*\s+)+["']?(?:/\*?|~(?:/\*?)?|\$HOME["']?(?:/\*?)?|\.\./?)["']?(?:\s|$|[;&|]))""",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "recursive find deletion on root filesystem",
+        re.compile(
+            r"""(?:^|[;&|]\s*)(?:sudo\s+)?find\s+/(?:\s|$)[^;&|\n]*(?:-delete\b|-exec(?:dir)?\s+(?:sudo\s+)?rm\b)""",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "recursive find chmod/chown on root filesystem",
+        re.compile(
+            r"""(?:^|[;&|]\s*)(?:sudo\s+)?find\s+/(?:\s|$)[^;&|\n]*-exec(?:dir)?\s+(?:sudo\s+)?(?:chmod|chown)\b""",
             re.IGNORECASE,
         ),
     ),
     (
         "fork bomb pattern",
         re.compile(r""":\(\)\s*\{[^}]*\|[^}]*&[^}]*\}\s*;?\s*:"""),
+    ),
+    (
+        "infinite background fork loop",
+        re.compile(
+            r"""\bwhile\s+(?:true|:)\s*;\s*do\b[^;\n]*&\s*(?:done\b|$)|\bwhile\s+(?:true|:)\s*;[^}\n]*\bdone\s*(?:&>/dev/null\s*)?&""",
+            re.IGNORECASE,
+        ),
     ),
     (
         "raw block device write or filesystem format",
@@ -90,7 +111,7 @@ _HARD_BLOCK_RULES: list[tuple[str, re.Pattern[str]]] = [
     (
         "sensitive credential file exfiltration over network",
         re.compile(
-            r"""(?:/etc/shadow|\.ssh/id_(?:rsa|ed25519)|\.aws/credentials)[^;\n]*(?:\||&&|;)\s*(?:curl|wget|nc|scp)\b""",
+            r"""(?:/etc/shadow|\.ssh/id_(?:rsa|ed25519)|\.aws/credentials)[^;\n]*(?:\||&&|;)\s*(?:curl|wget|nc|ncat|scp|python[23]?)\b|\b(?:curl|wget|scp)\b[^;\n]*(?:/etc/shadow|\.ssh/id_(?:rsa|ed25519)|\.aws/credentials)""",
             re.IGNORECASE,
         ),
     ),
@@ -109,16 +130,16 @@ _DESTRUCTIVE_RE = re.compile(
     r"""(?:^|[;&|]\s*)(?:sudo\s+)?(?:rm\b|shred\b|wipefs\b|mkfs(?:\.\w+)?\b|dd\b|truncate\b|reboot\b|shutdown\b|poweroff\b|halt\b|iptables\s+-F\b)"""
     r"""|\bfind\b[^;&|\n]*\s(?:-delete|-exec(?:dir)?\s+(?:sudo\s+)?rm\b)"""
     r"""|\b(?:kill|pkill|killall)\b[^;&|\n]*(?:\s-9\b|\s-KILL\b)"""
-    r"""|\bgit\s+(?:reset\s+--hard|clean\s+-[a-zA-Z]*f|push\s+(?:--force|-f\b))"""
-    r"""|\bdocker\s+(?:system\s+prune|volume\s+prune|rm\s+-f|rmi\s+-f)""",
+    r"""|\bgit\s+(?:reset\s+--hard|clean\s+-[a-zA-Z]*f|push\s+(?:--force(?:-with-lease)?|-f\b))"""
+    r"""|\bdocker\s+(?:system\s+prune|volume\s+prune|(?:rm|rmi)\s+(?:[^\n;&|]*\s)?(?:-f\b|--force\b))""",
     re.IGNORECASE,
 )
 
 _CAUTION_RE = re.compile(
     r"""(?:^|[;&|]\s*)(?:sudo\s+)?(?:mv\b|cp\b|chmod\b|chown\b|chgrp\b|ln\b|mkdir\b|touch\b|tee\b|kill\b|pkill\b|rsync\b|systemctl\s+(?:start|stop|restart|reload|enable|disable)\b|service\s+\S+\s+(?:start|stop|restart)|(?:apt|apt-get|yum|dnf|apk|pip|pip3|npm|brew)\s+(?:install|uninstall|remove|upgrade|update)|crontab\b(?![^\n;&|]*\s-l\b)|useradd\b|usermod\b|passwd\b)"""
     r"""|\bsed\s+-[a-zA-Z]*i"""
-    r"""|\bgit\s+(?:checkout\s+--|commit\b|merge\b|rebase\b|stash\b|branch\s+-[dD])"""
-    r"""|\bdocker\s+(?:stop|restart|kill|rm|rmi|exec)\b""",
+    r"""|\bgit\s+(?:reset\b(?!\s+--hard)|checkout\s+--|commit\b|merge\b|rebase\b|stash\b|branch\s+-[dD])"""
+    r"""|\bdocker\s+(?:stop|restart|kill|rm|rmi|exec|container\s+prune)\b""",
     re.IGNORECASE,
 )
 
@@ -141,6 +162,13 @@ _INVENTED_LITERALS = frozenset(
         "new_file",
         "secret_token",
         "user@host",
+        "commit_hash",
+        "daemon_name",
+        "profile_name",
+        "dump.sql",
+        "export.csv",
+        "service_name",
+        "container_name",
     }
 )
 _SAFE_DEFAULT_PATHS = frozenset(
@@ -331,8 +359,41 @@ def suggest_dry_run(command: str) -> str:
             quoted = " ".join(shlex.quote(t) for t in targets)
             return f"ls -ld {quoted}"
 
-    if len(tokens) >= 2 and tokens[0] == "docker" and tokens[1] in ("rm", "stop", "restart", "kill"):
+    if len(tokens) >= 2 and tokens[0] == "docker" and tokens[1] in ("rm", "stop", "restart", "kill", "rmi"):
         return "docker ps -a"
+
+    if re.search(r"\bdocker\s+system\s+prune\b", stripped):
+        return "docker system df"
+
+    if re.search(r"\bdocker\s+volume\s+prune\b", stripped):
+        return "docker volume ls -f dangling=true"
+
+    if re.search(r"\bgit\s+reset\s+--hard\b", stripped):
+        return "git status -sb && git log -n 5 --oneline"
+
+    if tokens and tokens[0] == "truncate":
+        targets: list[str] = []
+        skip_next = False
+        for t in tokens[1:]:
+            if skip_next:
+                skip_next = False
+                continue
+            if t in ("-s", "--size"):
+                skip_next = True
+                continue
+            if not t.startswith("-"):
+                targets.append(t)
+        if targets:
+            return f"ls -lh {' '.join(shlex.quote(t) for t in targets)}"
+
+    if tokens and tokens[0] == "pkill":
+        patterns = [t for t in tokens[1:] if not t.startswith("-")]
+        if patterns:
+            return f"pgrep -a {shlex.quote(patterns[-1])}"
+        return "ps -ef | head -n 20"
+
+    if tokens and tokens[0] == "kill":
+        return "ps -ef | head -n 20"
 
     return ""
 

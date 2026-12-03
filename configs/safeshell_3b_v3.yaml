@@ -1,0 +1,80 @@
+run_tag: "safeshell_3b_v3"
+model_name: "SafeShell-3B-v3"
+base_model: "unsloth/Qwen2.5-Coder-3B-Instruct"
+teacher_model: "unsloth/Qwen2.5-14B-Instruct"
+drive_root: "/vol/safeshell"
+seed: 42
+
+model:
+  load_in_4bit: false
+  max_seq_length: 1024
+  lora_r: 64
+  lora_alpha: 128
+  lora_dropout: 0.0
+  target_modules:
+    - "q_proj"
+    - "k_proj"
+    - "v_proj"
+    - "o_proj"
+    - "gate_proj"
+    - "up_proj"
+    - "down_proj"
+
+sft:
+  true_prepack: true
+  use_gradient_checkpointing: false
+  packing: false
+  learning_rate: 1.8e-4
+  num_train_epochs: 1
+  per_device_train_batch_size: 16
+  gradient_accumulation_steps: 2
+  per_device_eval_batch_size: 32
+  max_eval_samples: 300
+  warmup_steps: 12
+  weight_decay: 0.01
+  lr_scheduler_type: "cosine"
+  optim: "adamw_torch_fused"
+  dataloader_num_workers: 4
+  eval_strategy: "steps"
+  eval_steps: 35
+  save_steps: 35
+  save_total_limit: 2
+  load_best_model_at_end: true
+  metric_for_best_model: "eval_loss"
+  logging_steps: 10
+
+grpo:
+  num_generations: 8
+  per_device_train_batch_size: 16
+  gradient_accumulation_steps: 1
+  learning_rate: 4.0e-6
+  beta: 0.05
+  max_grad_norm: 0.5
+  max_prompt_length: 480
+  max_completion_length: 160
+  max_steps: 120
+  eval_sample_size: 300
+  rollout_batch_size: 128
+  optim: "adamw_torch_fused"
+
+data:
+  target_total_samples: 18000
+  val_ratio: 0.05
+  generate_ratio: 0.70
+  repair_ratio: 0.18
+  refusal_ratio: 0.12
+  zh_ratio: 0.22
+  dpo_pool_size: 2800
+  grpo_pool_size: 800
+  scoped_risky_aug_count: 750
+  filter_ungrounded_targets: true
+  datasets:
+    nl2sh_alfa_repo: "westenfelder/NL2SH-ALFA"
+    bash_instruct_repo: "F-A-I-L/bash-instruct-55k"
+    nl2bash_repo: "jiacheng-ye/nl2bash"
+    cli_risk_repo: "yannelli/cli-command-risk"
+
+gguf:
+  quants:
+    - "q8_0"
+    - "q4_k_m"

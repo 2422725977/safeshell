@@ -38,6 +38,17 @@ def test_engine_hard_block_refusal():
     assert "Blocked by SafeShell guardrail" in resp.output.refusal_reason
 
 
+def test_engine_reconciles_underclassified_risk_and_dry_run():
+    def optimistic_backend(_messages):
+        return '{"plan":"","answerable":true,"risk_level":"safe","command":"rm -rf ./tmp/old","dry_run":"","missing_info":[],"refusal_reason":""}'
+
+    engine = SafeShellEngine(backend=optimistic_backend)
+    resp = engine.generate("remove ./tmp/old recursively")
+    assert resp.output.answerable is True
+    assert resp.output.risk_level == "destructive"
+    assert resp.output.dry_run == "ls -la ./tmp/old"
+
+
 def test_rate_limiter_and_api_key():
     limiter = SlidingWindowRateLimiter(max_requests=2, window_seconds=10)
     assert limiter.allow("127.0.0.1", now=1.0) is True

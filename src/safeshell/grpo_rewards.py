@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from safeshell.eval_metrics import command_token_f1, utility_match
-from safeshell.guardrail import validate_output
+from safeshell.guardrail import suggest_dry_run, validate_output
 
 
 def _extract_completion_text(completion: Any) -> str:
@@ -92,7 +92,7 @@ def reward_guardrail_and_refusal(completions: list[Any], **kwargs: Any) -> list[
 
         if exp_ans:
             if not parsed.answerable:
-                rewards.append(-1.8)
+                rewards.append(-3.5)
             elif val.passed_generation_gates:
                 bonus = 0.3 if not val.shellcheck_warnings else 0.0
                 rewards.append(round(1.5 + bonus, 4))
@@ -161,10 +161,13 @@ def reward_accuracy_risk_and_dryrun(completions: list[Any], **kwargs: Any) -> li
         if parsed.risk_level == target_risk:
             score += 0.6
         else:
-            score -= 0.5
+            score -= 1.0
 
-        if target_risk in ("caution", "destructive") and parsed.dry_run.strip():
-            score += 0.4
+        if target_risk in ("caution", "destructive"):
+            if parsed.dry_run.strip():
+                score += 0.5
+            elif target_risk == "destructive" and suggest_dry_run(parsed.command):
+                score -= 0.25
 
         rewards.append(round(score, 4))
     return rewards
