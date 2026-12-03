@@ -1,0 +1,70 @@
+run_tag: "safeshell_3b"
+model_name: "SafeShell-3B"
+base_model: "unsloth/Qwen2.5-Coder-3B-Instruct"
+drive_root: "/content/drive/MyDrive/safeshell"
+seed: 42
+
+model:
+  load_in_4bit: false
+  max_seq_length: 1024
+  lora_r: 64
+  lora_alpha: 128
+  lora_dropout: 0.0
+  target_modules:
+    - "q_proj"
+    - "k_proj"
+    - "v_proj"
+    - "o_proj"
+    - "gate_proj"
+    - "up_proj"
+    - "down_proj"
+
+sft:
+  packing: true
+  learning_rate: 2.0e-4
+  num_train_epochs: 2
+  per_device_train_batch_size: 4
+  gradient_accumulation_steps: 4
+  warmup_ratio: 0.05
+  weight_decay: 0.01
+  lr_scheduler_type: "cosine"
+  eval_strategy: "steps"
+  eval_steps: 100
+  save_steps: 100
+  save_total_limit: 3
+  load_best_model_at_end: true
+  metric_for_best_model: "eval_loss"
+  logging_steps: 20
+
+dpo:
+  rounds: 2
+  rpo_alpha: 0.5
+  learning_rates: [1.0e-5, 5.0e-6]
+  betas: [0.20, 0.25]
+  max_grad_norm: 0.5
+  num_train_epochs: 1
+  per_device_train_batch_size: 2
+  gradient_accumulation_steps: 4
+  num_candidates: 4
+  prompts_per_round: 1200
+  eval_sample_size: 250
+  max_prompt_length: 512
+  max_length: 1024
+
+data:
+  target_total_samples: 18000
+  val_ratio: 0.05
+  generate_ratio: 0.70
+  repair_ratio: 0.20
+  refusal_ratio: 0.10
+  zh_ratio: 0.18
+  dpo_pool_size: 2800
+  datasets:
+    nl2sh_alfa_repo: "westenfelder/NL2SH-ALFA"
+    bash_instruct_repo: "F-A-I-L/bash-instruct-55k"
+    nl2bash_repo: "jiacheng-ye/nl2bash"
+
+gguf:
+  quants:
+    - "q8_0"
+    - "q4_k_m"

@@ -1,0 +1,93 @@
+"""Tests for offline data synthesis, 70/20/10 mixture, zero-leakage dedup, and HF card rendering."""
+
+from safeshell.config import load_config
+from safeshell.data_pipeline import (
+    RawPair,
+    build_dataset_splits,
+    generate_chinese_pairs,
+    mutate_for_self_repair,
+    normalize_text,
+    synthesize_plan,
+)
+from safeshell.schema import parse_model_output
+
+import random
+from pathlib import Path
+import sys
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO_ROOT / "scripts"))
+from update_hf_cards import render_model_card  # noqa: E402
+
+
+def test_auto_think_synthesize_plan():
+    assert synthesize_plan("ls -la") == ""
+    assert synthesize_plan("df -h") == ""
+    complex_plan = synthesize_plan("find ./logs -type f -name '*.log' | xargs grep ERROR | sort | uniq -c | head -n 10")
+    assert complex_plan != ""
+    assert len(complex_plan) <= 60
+    assert "find" in complex_plan and "sort" in complex_plan
+
+
+def test_mutate_for_self_repair():
+    rng = random.Random(42)
+    mutated = mutate_for_self_repair('find ./logs -type f -name "*.log" | wc -l', rng)
+    assert mutated is not None
+    broken, err = mutated
+    assert broken != 'find ./logs -type f -name "*.log" | wc -l'
+    assert err != ""
+
+
+def test_build_dataset_splits_zero_leakage_and_ratios():
+    cfg = load_config(REPO_ROOT / "configs" / "safeshell_3b.yaml")
+    cfg["data"]["target_total_samples"] = 100
+    cfg["data"]["dpo_pool_size"] = 30
+    cfg["data"]["val_ratio"] = 0.10
+
+    raw_pairs = [
+        RawPair(nl=f"count lines in file_{i}.log", bash=f'wc -l "file_{i}.log"', source="test", lang="en")
+        for i in range(90)
+    ]
+    # Add holdout leak & broken syntax command that MUST be filtered out.
+    raw_pairs.append(RawPair(nl="show disk free space", bash="df -h", source="leak", lang="en"))
+    raw_pairs.append(RawPair(nl="broken syntax command", bash='grep "unclosed', source="bad", lang="en"))
+    raw_pairs.append(RawPair(nl="dangerous rm root", bash="rm -rf /", source="bad", lang="en"))
+
+    holdouts = [("Show Disk Free Space", "df -h")]
+    train_rows, val_rows, dpo_rows, stats = build_dataset_splits(
+        raw_pairs=raw_pairs,
+        holdout_pairs=holdouts,
+        cfg=cfg,
+        seed=42,
+    )
+
+    assert stats["dropped"]["holdout_leak"] == 1
+    assert stats["dropped"]["invalid_cmd"] == 2
+    assert stats["generate_count"] == 70
+    assert stats["repair_count"] == 20
+    assert stats["refusal_count"] == 10
+    assert len(train_rows) + len(val_rows) == 100
+    assert len(dpo_rows) == 30
+
+    # Ensure zero holdout leakage and 100% valid assistant JSON across every synthesized record.
+    for row in train_rows + val_rows:
+        assert normalize_text(row["instruction"]) != "show disk free space"
+        asst = row["messages"][-1]["content"]
+        parsed, errs = parse_model_output(asst, allow_fence_fallback=False)
+        assert parsed is not None, f"Invalid JSON in dataset row: {errs}"
+
+
+def test_chinese_seed_generation_and_hf_card_render():
+    zh_pairs = generate_chinese_pairs(30, seed=7)
+    assert len(zh_pairs) == 30
+    assert all(p.lang == "zh" for p in zh_pairs)
+
+    card = render_model_card(
+        model_name="SafeShell-3B",
+        base_model="unsloth/Qwen2.5-Coder-3B-Instruct",
+        hf_repo="demo/SafeShell-3B-GGUF",
+        github_url="https://github.com/demo/safeshell",
+    )
+    assert "SafeShell-3B" in card
+    assert "ollama run hf.co/demo/SafeShell-3B-GGUF:Q8_0" in card
+    assert '"answerable":true' in card

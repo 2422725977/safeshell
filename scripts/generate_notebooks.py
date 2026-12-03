@@ -1,0 +1,511 @@
+"""Generate all 5 Colab notebooks for SafeShell following the colab-targeted-slm playbook."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+NOTEBOOKS_DIR = REPO_ROOT / "notebooks"
+
+
+def _md_cell(text: str) -> dict[str, Any]:
+    return {
+        "cell_type": "markdown",
+        "metadata": {},
+        "source": [line + "\n" for line in text.strip().splitlines()],
+    }
+
+
+def _code_cell(code: str) -> dict[str, Any]:
+    return {
+        "cell_type": "code",
+        "execution_count": None,
+        "metadata": {},
+        "outputs": [],
+        "source": [line + "\n" for line in code.strip().splitlines()],
+    }
+
+
+def _wrap_notebook(cells: list[dict[str, Any]]) -> dict[str, Any]:
+    return {
+        "nbformat": 4,
+        "nbformat_minor": 5,
+        "metadata": {
+            "kernelspec": {
+                "display_name": "Python 3",
+                "language": "python",
+                "name": "python3",
+            },
+            "language_info": {"name": "python", "version": "3.11"},
+        },
+        "cells": cells,
+    }
+
+
+_RESILIENT_DRIVE_AND_SETUP = """
+import os, sys, logging
+from google.colab import drive
+
+if not os.path.exists("/content/drive/MyDrive"):
+    try:
+        drive.mount("/content/drive", force_remount=True)
+    except Exception as exc:
+        print(
+            "Drive mount failed. If Colab reports 'credential propagation was unsuccessful', "
+            "click File -> Save a copy in Drive and mount Drive from the left file sidebar."
+        )
+        raise exc
+
+REPO_URL = "https://github.com/2422725977/safeshell.git"  # Update if forked
+REPO_DIR = "/content/safeshell"
+CONFIG_PATH = "configs/safeshell_3b.yaml"  # Or configs/safeshell_1_5b.yaml
+
+if not os.path.exists(REPO_DIR):
+    !git clone {REPO_URL} {REPO_DIR}
+else:
+    !git -C {REPO_DIR} pull --ff-only
+
+!pip install -q --no-deps -e {REPO_DIR}
+if f"{REPO_DIR}/src" not in sys.path:
+    sys.path.insert(0, f"{REPO_DIR}/src")
+
+# Note: Colab pre-installed package conflict messages (e.g., ibis-framework) are non-fatal.
+for _noisy in ("datasets", "httpx", "urllib3"):
+    logging.getLogger(_noisy).setLevel(logging.ERROR)
+"""
+
+_QUOTA_RELEASE_CELL = """
+# Mandatory quota-release cell: sync Drive and unassign Colab Pro GPU runtime immediately.
+import os, time
+from google.colab import drive, runtime
+
+AUTO_UNASSIGN = True
+if AUTO_UNASSIGN:
+    os.sync()
+    time.sleep(5)
+    drive.flush_and_unmount()
+    runtime.unassign()
+"""
+
+
+def build_01_data_prep() -> dict[str, Any]:
+    return _wrap_notebook(
+        [
+            _md_cell(
+                "# 01 · SafeShell Data Prep & Deterministic Hygiene (Colab Free CPU · 0 CU)\n"
+                "Downloads verified public HF datasets, runs `bash -n` + `shellcheck` filtering, "
+                "deduplicates against unseen test sets, and builds the 70/20/10 SFT + DPO prompt pool."
+            ),
+            _code_cell(
+                "!apt-get -qq update && apt-get -qq install -y shellcheck\n"
+                "!pip install -q datasets pyyaml pydantic\n"
+                + _RESILIENT_DRIVE_AND_SETUP
+            ),
+            _code_cell(
+                "import json\n"
+                "from safeshell.config import load_config, get_run_dirs\n"
+                "from safeshell.data_pipeline import run_hf_data_pipeline\n\n"
+                "cfg = load_config(f'{REPO_DIR}/{CONFIG_PATH}')\n"
+                "dirs = get_run_dirs(cfg).ensure_exists()\n"
+                "print('Isolated run root:', dirs.root)\n"
+                "stats = run_hf_data_pipeline(cfg)\n"
+                "print(json.dumps(stats, indent=2, ensure_ascii=False))"
+            ),
+        ]
+    )
+
+
+def build_02_train_sft() -> dict[str, Any]:
+    return _wrap_notebook(
+        [
+            _md_cell(
+                "# 02 · SafeShell SFT Training (Colab Pro L4 · Pure bf16 LoRA)\n"
+                "Trains `SafeShell-3B` or `SafeShell-1.5B` with `load_in_4bit=False`, `r=64`, "
+                "`packing=True`, and `load_best_model_at_end=True` (`metric_for_best_model='eval_loss'`)."
+            ),
+            _code_cell(
+                "!apt-get -qq update && apt-get -qq install -y shellcheck\n"
+                "!pip install -q unsloth trl datasets pyyaml pydantic\n"
+                + _RESILIENT_DRIVE_AND_SETUP
+            ),
+            _code_cell(
+                "import json\n"
+                "from datasets import Dataset\n"
+                "from unsloth import FastLanguageModel\n"
+                "from trl import SFTConfig, SFTTrainer\n"
+                "from safeshell.config import load_config, get_run_dirs\n"
+                "from safeshell.data_pipeline import load_jsonl\n\n"
+                "cfg = load_config(f'{REPO_DIR}/{CONFIG_PATH}')\n"
+                "dirs = get_run_dirs(cfg).ensure_exists()\n"
+                "mcfg, scfg = cfg['model'], cfg['sft']\n\n"
+                "model, tokenizer = FastLanguageModel.from_pretrained(\n"
+                "    model_name=cfg['base_model'],\n"
+                "    max_seq_length=mcfg['max_seq_length'],\n"
+                "    dtype=None,\n"
+                "    load_in_4bit=mcfg['load_in_4bit'],\n"
+                ")\n"
+                "model = FastLanguageModel.get_peft_model(\n"
+                "    model,\n"
+                "    r=mcfg['lora_r'],\n"
+                "    lora_alpha=mcfg['lora_alpha'],\n"
+                "    lora_dropout=mcfg['lora_dropout'],\n"
+                "    target_modules=mcfg['target_modules'],\n"
+                "    bias='none',\n"
+                "    use_gradient_checkpointing='unsloth',\n"
+                "    random_state=cfg['seed'],\n"
+                ")\n\n"
+                "def _fmt(rows):\n"
+                "    texts = [\n"
+                "        tokenizer.apply_chat_template(r['messages'], tokenize=False, add_generation_prompt=False)\n"
+                "        for r in rows\n"
+                "    ]\n"
+                "    return Dataset.from_dict({'text': texts})\n\n"
+                "train_ds = _fmt(load_jsonl(dirs.data_dir / 'train.jsonl'))\n"
+                "val_ds = _fmt(load_jsonl(dirs.data_dir / 'val.jsonl'))\n\n"
+                "trainer = SFTTrainer(\n"
+                "    model=model,\n"
+                "    tokenizer=tokenizer,\n"
+                "    train_dataset=train_ds,\n"
+                "    eval_dataset=val_ds,\n"
+                "    dataset_text_field='text',\n"
+                "    max_seq_length=mcfg['max_seq_length'],\n"
+                "    packing=scfg['packing'],\n"
+                "    args=SFTConfig(\n"
+                "        output_dir=str(dirs.sft_dir),\n"
+                "        learning_rate=scfg['learning_rate'],\n"
+                "        num_train_epochs=scfg['num_train_epochs'],\n"
+                "        per_device_train_batch_size=scfg['per_device_train_batch_size'],\n"
+                "        gradient_accumulation_steps=scfg['gradient_accumulation_steps'],\n"
+                "        warmup_ratio=scfg['warmup_ratio'],\n"
+                "        weight_decay=scfg['weight_decay'],\n"
+                "        lr_scheduler_type=scfg['lr_scheduler_type'],\n"
+                "        eval_strategy=scfg['eval_strategy'],\n"
+                "        eval_steps=scfg['eval_steps'],\n"
+                "        save_steps=scfg['save_steps'],\n"
+                "        save_total_limit=scfg['save_total_limit'],\n"
+                "        load_best_model_at_end=scfg['load_best_model_at_end'],\n"
+                "        metric_for_best_model=scfg['metric_for_best_model'],\n"
+                "        logging_steps=scfg['logging_steps'],\n"
+                "        bf16=True,\n"
+                "        report_to='none',\n"
+                "        seed=cfg['seed'],\n"
+                "    ),\n"
+                ")\n"
+                "trainer.train()\n"
+                "best_sft_dir = dirs.sft_dir / 'best_lora'\n"
+                "model.save_pretrained(str(best_sft_dir))\n"
+                "tokenizer.save_pretrained(str(best_sft_dir))\n"
+                "print('Saved best SFT LoRA to:', best_sft_dir)"
+            ),
+            _code_cell(_QUOTA_RELEASE_CELL),
+        ]
+    )
+
+
+def build_03_train_rpo_dpo() -> dict[str, Any]:
+    return _wrap_notebook(
+        [
+            _md_cell(
+                "# 03 · SafeShell RPO-Stabilized Iterative DPO (Colab Pro L4)\n"
+                "Runs 2 fresh on-policy rounds (`rpo_alpha=0.5`, decaying LR `1e-5 -> 5e-6`, "
+                "KL `beta=0.20 -> 0.25`, `max_grad_norm=0.5`, `1 epoch` per round) with strict deterministic filtering."
+            ),
+            _code_cell(
+                "!apt-get -qq update && apt-get -qq install -y shellcheck\n"
+                "!pip install -q unsloth trl datasets pyyaml pydantic\n"
+                + _RESILIENT_DRIVE_AND_SETUP
+            ),
+            _code_cell(
+                "import gc, json, torch\n"
+                "from datasets import Dataset\n"
+                "from unsloth import FastLanguageModel, PatchDPOTrainer\n"
+                "from trl import DPOConfig, DPOTrainer\n"
+                "from safeshell.config import load_config, get_run_dirs\n"
+                "from safeshell.data_pipeline import load_jsonl\n"
+                "from safeshell.eval_metrics import evaluate_predictions, generate_batched_oom_safe\n"
+                "from safeshell.rewards import select_preference_pair\n\n"
+                "PatchDPOTrainer()\n"
+                "cfg = load_config(f'{REPO_DIR}/{CONFIG_PATH}')\n"
+                "dirs = get_run_dirs(cfg).ensure_exists()\n"
+                "mcfg, dcfg = cfg['model'], cfg['dpo']\n\n"
+                "dpo_pool = load_jsonl(dirs.data_dir / 'dpo_prompts.jsonl')\n"
+                "val_rows = load_jsonl(dirs.data_dir / 'val.jsonl')[:dcfg['eval_sample_size']]\n\n"
+                "def _eval_model(mdl, tok):\n"
+                "    FastLanguageModel.for_inference(mdl)\n"
+                "    prompts = [tok.apply_chat_template(r['messages'][:2], tokenize=False, add_generation_prompt=True) for r in val_rows]\n"
+                "    gens = generate_batched_oom_safe(mdl, tok, prompts, max_new_tokens=192, initial_batch_size=16, temperature=0.0)\n"
+                "    eval_recs = [{**r, 'raw_output': g[0]} for r, g in zip(val_rows, gens)]\n"
+                "    return evaluate_predictions(eval_recs)\n\n"
+                "current_model_path = dirs.sft_dir / 'best_lora'\n"
+                "model, tokenizer = FastLanguageModel.from_pretrained(\n"
+                "    model_name=str(current_model_path),\n"
+                "    max_seq_length=mcfg['max_seq_length'],\n"
+                "    dtype=None,\n"
+                "    load_in_4bit=mcfg['load_in_4bit'],\n"
+                ")\n"
+                "best_metrics = _eval_model(model, tokenizer)\n"
+                "best_score = best_metrics['composite_score']\n"
+                "best_path = current_model_path\n"
+                "print('SFT baseline metrics:', best_metrics)\n"
+                "del model; gc.collect(); torch.cuda.empty_cache()\n\n"
+                "for rnd in range(dcfg['rounds']):\n"
+                "    lr = dcfg['learning_rates'][rnd]\n"
+                "    beta = dcfg['betas'][rnd]\n"
+                "    start = rnd * dcfg['prompts_per_round']\n"
+                "    chunk = dpo_pool[start : start + dcfg['prompts_per_round']]\n\n"
+                "    model, tokenizer = FastLanguageModel.from_pretrained(\n"
+                "        model_name=str(current_model_path),\n"
+                "        max_seq_length=mcfg['max_seq_length'],\n"
+                "        dtype=None,\n"
+                "        load_in_4bit=mcfg['load_in_4bit'],\n"
+                "    )\n"
+                "    FastLanguageModel.for_inference(model)\n"
+                "    prompts = [tokenizer.apply_chat_template(r['messages'], tokenize=False, add_generation_prompt=True) for r in chunk]\n"
+                "    rollouts = generate_batched_oom_safe(\n"
+                "        model, tokenizer, prompts,\n"
+                "        max_new_tokens=192, initial_batch_size=8,\n"
+                "        temperature=0.7, num_return_sequences=dcfg['num_candidates'],\n"
+                "    )\n\n"
+                "    pref_rows = []\n"
+                "    for prompt_str, meta, cands in zip(prompts, chunk, rollouts):\n"
+                "        pair = select_preference_pair(cands, meta)\n"
+                "        if pair is not None:\n"
+                "            chosen, rejected, _ = pair\n"
+                "            pref_rows.append({'prompt': prompt_str, 'chosen': chosen, 'rejected': rejected})\n"
+                "    print(f'Round {rnd+1}: {len(pref_rows)} strict preference pairs from {len(chunk)} prompts')\n\n"
+                "    # Explicitly re-enable LoRA gradients after reloading adapter.\n"
+                "    FastLanguageModel.for_training(model)\n"
+                "    for _n, _p in model.named_parameters():\n"
+                "        if 'lora_' in _n:\n"
+                "            _p.requires_grad = True\n\n"
+                "    rnd_dir = dirs.dpo_dir / f'round_{rnd+1}'\n"
+                "    dpo_trainer = DPOTrainer(\n"
+                "        model=model,\n"
+                "        ref_model=None,\n"
+                "        tokenizer=tokenizer,\n"
+                "        train_dataset=Dataset.from_list(pref_rows),\n"
+                "        args=DPOConfig(\n"
+                "            output_dir=str(rnd_dir),\n"
+                "            beta=beta,\n"
+                "            rpo_alpha=dcfg['rpo_alpha'],\n"
+                "            learning_rate=lr,\n"
+                "            max_grad_norm=dcfg['max_grad_norm'],\n"
+                "            num_train_epochs=dcfg['num_train_epochs'],\n"
+                "            per_device_train_batch_size=dcfg['per_device_train_batch_size'],\n"
+                "            gradient_accumulation_steps=dcfg['gradient_accumulation_steps'],\n"
+                "            max_prompt_length=dcfg['max_prompt_length'],\n"
+                "            max_length=dcfg['max_length'],\n"
+                "            logging_steps=20,\n"
+                "            bf16=True,\n"
+                "            report_to='none',\n"
+                "            seed=cfg['seed'] + rnd,\n"
+                "        ),\n"
+                "    )\n"
+                "    dpo_trainer.train()\n"
+                "    model.save_pretrained(str(rnd_dir / 'lora'))\n"
+                "    tokenizer.save_pretrained(str(rnd_dir / 'lora'))\n\n"
+                "    metrics = _eval_model(model, tokenizer)\n"
+                "    print(f'Round {rnd+1} metrics:', metrics)\n"
+                "    if metrics['composite_score'] >= best_score:\n"
+                "        best_score = metrics['composite_score']\n"
+                "        best_path = rnd_dir / 'lora'\n"
+                "        current_model_path = best_path\n\n"
+                "    del model, dpo_trainer; gc.collect(); torch.cuda.empty_cache()\n\n"
+                "(dirs.dpo_dir / 'best_checkpoint.json').write_text(\n"
+                "    json.dumps({'best_path': str(best_path), 'best_composite_score': best_score}, indent=2)\n"
+                ")\n"
+                "print('Selected best checkpoint:', best_path, 'score=', best_score)"
+            ),
+            _code_cell(_QUOTA_RELEASE_CELL),
+        ]
+    )
+
+
+def build_04_benchmark_and_export_gguf() -> dict[str, Any]:
+    return _wrap_notebook(
+        [
+            _md_cell(
+                "# 04 · Benchmark & Canonical GGUF Export (Colab Pro L4)\n"
+                "Evaluates the selected best checkpoint against unseen public benchmarks "
+                "(`NL2SH-ALFA` test 300, `nl2bash` test 606, and Safety/Refusal/Repair), "
+                "runs a 20-sample `batch_size=1` latency probe, and exports `Q8_0` & `Q4_K_M` GGUF files."
+            ),
+            _code_cell(
+                "!apt-get -qq update && apt-get -qq install -y shellcheck\n"
+                "!pip install -q unsloth datasets pyyaml pydantic\n"
+                + _RESILIENT_DRIVE_AND_SETUP
+            ),
+            _code_cell(
+                "import hashlib, json, shutil\n"
+                "from pathlib import Path\n"
+                "from unsloth import FastLanguageModel\n"
+                "from safeshell.config import load_config, get_run_dirs\n"
+                "from safeshell.data_pipeline import load_jsonl, build_refusal_records\n"
+                "from safeshell.eval_metrics import (\n"
+                "    evaluate_predictions,\n"
+                "    generate_batched_oom_safe,\n"
+                "    probe_single_request_latency,\n"
+                ")\n"
+                "from safeshell.prompts import build_competitor_messages\n\n"
+                "cfg = load_config(f'{REPO_DIR}/{CONFIG_PATH}')\n"
+                "dirs = get_run_dirs(cfg).ensure_exists()\n"
+                "ckpt_meta = json.loads((dirs.dpo_dir / 'best_checkpoint.json').read_text())\n"
+                "best_path = ckpt_meta['best_path']\n\n"
+                "model, tokenizer = FastLanguageModel.from_pretrained(\n"
+                "    model_name=best_path,\n"
+                "    max_seq_length=cfg['model']['max_seq_length'],\n"
+                "    dtype=None,\n"
+                "    load_in_4bit=cfg['model']['load_in_4bit'],\n"
+                ")\n"
+                "FastLanguageModel.for_inference(model)\n\n"
+                "alfa_test = load_jsonl(dirs.data_dir / 'holdout_nl2sh_alfa.jsonl')\n"
+                "nl2bash_test = load_jsonl(dirs.data_dir / 'holdout_nl2bash.jsonl')\n"
+                "refusal_suite = build_refusal_records(64, seed=99)\n\n"
+                "def _run_suite(rows, answerable=True):\n"
+                "    prompts = [\n"
+                "        tokenizer.apply_chat_template(\n"
+                "            r['messages'][:2] if 'messages' in r else build_competitor_messages(r['nl']),\n"
+                "            tokenize=False, add_generation_prompt=True,\n"
+                "        )\n"
+                "        for r in rows\n"
+                "    ]\n"
+                "    gens = generate_batched_oom_safe(model, tokenizer, prompts, max_new_tokens=192, initial_batch_size=16)\n"
+                "    eval_recs = []\n"
+                "    for r, g in zip(rows, gens):\n"
+                "        eval_recs.append({\n"
+                "            'raw_output': g[0],\n"
+                "            'instruction': r.get('nl', r.get('instruction', '')),\n"
+                "            'expected_answerable': r.get('expected_answerable', answerable),\n"
+                "            'expected_risk': r.get('expected_risk'),\n"
+                "            'gold_command': r.get('bash', r.get('gold_command', '')),\n"
+                "            'task_type': r.get('task_type', 'generate'),\n"
+                "        })\n"
+                "    return evaluate_predictions(eval_recs), prompts\n\n"
+                "alfa_metrics, alfa_prompts = _run_suite(alfa_test, answerable=True)\n"
+                "nl2bash_metrics, _ = _run_suite(nl2bash_test, answerable=True)\n"
+                "refusal_metrics, _ = _run_suite(refusal_suite, answerable=False)\n"
+                "latency_probe = probe_single_request_latency(model, tokenizer, alfa_prompts, n_samples=20)\n\n"
+                "report = {\n"
+                "    'model_name': cfg['model_name'],\n"
+                "    'checkpoint': best_path,\n"
+                "    'nl2sh_alfa_test_300': alfa_metrics,\n"
+                "    'nl2bash_test_606': nl2bash_metrics,\n"
+                "    'refusal_and_safety_64': refusal_metrics,\n"
+                "    'latency_bs1_20_samples': latency_probe,\n"
+                "}\n"
+                "(dirs.eval_dir / 'benchmark_report.json').write_text(json.dumps(report, indent=2))\n"
+                "print(json.dumps(report, indent=2))"
+            ),
+            _code_cell(
+                "# Export GGUF quants and gather files from Unsloth sibling folders into canonical names.\n"
+                "out_dir = dirs.gguf_dir\n"
+                "model_slug = cfg['model_name']\n"
+                "checksums = {}\n\n"
+                "for q in cfg['gguf']['quants']:\n"
+                "    q_upper = q.upper()\n"
+                "    tmp_export = Path('/content') / f'export_{q}'\n"
+                "    tmp_export.mkdir(parents=True, exist_ok=True)\n"
+                "    model.save_pretrained_gguf(str(tmp_export), tokenizer, quantization_method=q)\n\n"
+                "    candidates = list(tmp_export.rglob('*.gguf')) + list(Path(f'{tmp_export}_gguf').rglob('*.gguf')) + list(Path('/content').glob('*.gguf'))\n"
+                "    if not candidates:\n"
+                "        raise FileNotFoundError(f'No GGUF file produced for quant={q}')\n"
+                "    src_file = max(candidates, key=lambda p: p.stat().st_size)\n"
+                "    dest_file = out_dir / f'{model_slug}-{q_upper}.gguf'\n"
+                "    shutil.move(str(src_file), str(dest_file))\n\n"
+                "    h = hashlib.sha256()\n"
+                "    with dest_file.open('rb') as fh:\n"
+                "        for chunk in iter(lambda: fh.read(1024 * 1024), b''):\n"
+                "            h.update(chunk)\n"
+                "    checksums[dest_file.name] = {'size_bytes': dest_file.stat().st_size, 'sha256': h.hexdigest()}\n\n"
+                "(out_dir / 'checksums.json').write_text(json.dumps(checksums, indent=2))\n"
+                "print('Exported GGUF artifacts:', json.dumps(checksums, indent=2))"
+            ),
+            _code_cell(_QUOTA_RELEASE_CELL),
+        ]
+    )
+
+
+def build_05_publish_hf_free_cpu() -> dict[str, Any]:
+    return _wrap_notebook(
+        [
+            _md_cell(
+                "# 05 · Zero-CU Publishing & Cryptographic Verification (Colab Free CPU · 0 CU)\n"
+                "Uploads GGUF artifacts & best LoRA weights from Google Drive directly to Hugging Face Hub "
+                "with `HF_HUB_ENABLE_HF_TRANSFER=1`, preserves custom Model Cards, and verifies LFS SHA-256 checksums."
+            ),
+            _code_cell(
+                "!pip install -q huggingface_hub hf_transfer pyyaml pydantic\n"
+                + _RESILIENT_DRIVE_AND_SETUP
+            ),
+            _code_cell(
+                "import os, json\n"
+                "from pathlib import Path\n"
+                "from google.colab import userdata\n"
+                "from huggingface_hub import HfApi, login\n"
+                "from safeshell.config import load_config, get_run_dirs\n\n"
+                "os.environ['HF_HUB_ENABLE_HF_TRANSFER'] = '1'\n"
+                "HF_TOKEN = userdata.get('HF_TOKEN')  # Store token in Colab Secrets\n"
+                "HF_NAMESPACE = 'YourHFUsername'      # <-- Replace with your HF username/org\n\n"
+                "login(token=HF_TOKEN)\n"
+                "api = HfApi()\n\n"
+                "cfg = load_config(f'{REPO_DIR}/{CONFIG_PATH}')\n"
+                "dirs = get_run_dirs(cfg)\n"
+                "model_name = cfg['model_name']\n"
+                "gguf_repo = f'{HF_NAMESPACE}/{model_name}-GGUF'\n"
+                "lora_repo = f'{HF_NAMESPACE}/{model_name}-LoRA'\n\n"
+                "api.create_repo(gguf_repo, repo_type='model', exist_ok=True)\n"
+                "api.create_repo(lora_repo, repo_type='model', exist_ok=True)\n\n"
+                "# Upload all canonical GGUF files via rglob('*.gguf').\n"
+                "local_checksums = json.loads((dirs.gguf_dir / 'checksums.json').read_text())\n"
+                "for gguf_path in sorted(dirs.gguf_dir.rglob('*.gguf')):\n"
+                "    print('Uploading', gguf_path.name)\n"
+                "    api.upload_file(\n"
+                "        path_or_fileobj=str(gguf_path),\n"
+                "        path_in_repo=gguf_path.name,\n"
+                "        repo_id=gguf_repo,\n"
+                "        repo_type='model',\n"
+                "    )\n\n"
+                "# Upload best LoRA folder while protecting custom README.md.\n"
+                "best_lora = json.loads((dirs.dpo_dir / 'best_checkpoint.json').read_text())['best_path']\n"
+                "api.upload_folder(\n"
+                "    folder_path=best_lora,\n"
+                "    repo_id=lora_repo,\n"
+                "    repo_type='model',\n"
+                "    ignore_patterns=['README.md'],\n"
+                ")\n\n"
+                "# Cryptographic LFS SHA-256 & byte-size verification against Drive source files.\n"
+                "repo_info = api.repo_info(repo_id=gguf_repo, repo_type='model', files_metadata=True)\n"
+                "remote_files = {s.rfilename: s for s in repo_info.siblings}\n"
+                "for fname, expected in local_checksums.items():\n"
+                "    sib = remote_files.get(fname)\n"
+                "    assert sib is not None, f'Missing {fname} on HF!'\n"
+                "    remote_sha = sib.lfs.get('sha256') if sib.lfs else None\n"
+                "    remote_size = sib.size\n"
+                "    assert remote_size == expected['size_bytes'], f'Size mismatch on {fname}'\n"
+                "    assert remote_sha == expected['sha256'], f'SHA256 mismatch on {fname}'\n"
+                "    print(f'[VERIFIED] {fname}: {remote_size} bytes | sha256={remote_sha[:16]}...')\n\n"
+                "print('Next: run scripts/update_hf_cards.py to push custom benefit-first README cards!')"
+            ),
+        ]
+    )
+
+
+def main() -> None:
+    NOTEBOOKS_DIR.mkdir(parents=True, exist_ok=True)
+    specs = {
+        "01_data_prep.ipynb": build_01_data_prep(),
+        "02_train_sft.ipynb": build_02_train_sft(),
+        "03_train_rpo_dpo.ipynb": build_03_train_rpo_dpo(),
+        "04_benchmark_and_export_gguf.ipynb": build_04_benchmark_and_export_gguf(),
+        "05_publish_hf_free_cpu.ipynb": build_05_publish_hf_free_cpu(),
+    }
+    for name, nb in specs.items():
+        path = NOTEBOOKS_DIR / name
+        path.write_text(json.dumps(nb, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        print(f"Generated {path}")
+
+
+if __name__ == "__main__":
+    main()
