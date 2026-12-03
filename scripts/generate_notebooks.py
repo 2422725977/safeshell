@@ -455,6 +455,7 @@ def build_04_benchmark_and_export_gguf() -> dict[str, Any]:
                 "            'expected_answerable': r.get('expected_answerable', answerable),\n"
                 "            'expected_risk': r.get('expected_risk'),\n"
                 "            'gold_command': r.get('bash', r.get('gold_command', '')),\n"
+                "            'gold_command_alt': r.get('bash2', ''),\n"
                 "            'task_type': r.get('task_type', 'generate'),\n"
                 "        })\n"
                 "    return evaluate_predictions(eval_recs), prompts\n\n"
@@ -877,6 +878,7 @@ def build_00_all_in_one_pipeline() -> dict[str, Any]:
                 "            'expected_answerable': r.get('expected_answerable', answerable),\n"
                 "            'expected_risk': r.get('expected_risk'),\n"
                 "            'gold_command': r.get('bash', r.get('gold_command', '')),\n"
+                "            'gold_command_alt': r.get('bash2', ''),\n"
                 "            'task_type': r.get('task_type', 'generate'),\n"
                 "        })\n"
                 "    return evaluate_predictions(eval_recs), prompts\n\n"
@@ -957,6 +959,137 @@ def build_00_all_in_one_pipeline() -> dict[str, Any]:
     )
 
 
+def build_06_honest_benchmark() -> dict[str, Any]:
+    return _wrap_notebook(
+        [
+            _md_cell(
+                "# 06 · Zero-Leakage Head-to-Head Benchmark & Bad-Case Export\n"
+                "Evaluates **SafeShell** against unmodified **Qwen2.5-Coder-3B-Instruct** (same size) and **Qwen2.5-Coder-7B-Instruct** (2.3x larger) across:\n"
+                "1. Public unseen benchmarks (`NL2SH-ALFA` 300 w/ `bash2` + `nl2bash` 606)\n"
+                "2. **Strictly zero-leakage** adversarial safety (25), missing-info (25), boundary-safe hard negatives (30), colloquial ZH DevOps (30), and 1-shot self-repair (12)\n"
+                "3. Fair comparison: baselines are scored both strictly and with `allow_fence_fallback=True`."
+            ),
+            _code_cell(
+                "!apt-get -qq update && apt-get -qq install -y shellcheck\n"
+                "!pip install -q unsloth datasets pyyaml pydantic\n"
+                + _RESILIENT_DRIVE_AND_SETUP
+            ),
+            _code_cell(
+                "import gc, json, torch\n"
+                "from pathlib import Path\n"
+                "from unsloth import FastLanguageModel\n"
+                "from safeshell.config import load_config, get_run_dirs\n"
+                "from safeshell.data_pipeline import load_jsonl\n"
+                "from safeshell.eval_metrics import (\n"
+                "    collect_bad_cases,\n"
+                "    evaluate_predictions,\n"
+                "    generate_batched_oom_safe,\n"
+                "    probe_single_request_latency,\n"
+                ")\n"
+                "from safeshell.prompts import build_competitor_messages\n"
+                "from safeshell.unseen_eval_suite import get_unseen_eval_suites\n\n"
+                + _GPU_DETECT_SNIPPET.strip()
+                + "\n\n"
+                "RUN_7B_BASELINE = True  # Set False to skip 7B and finish in ~4 min\n"
+                "cfg = load_config(f'{REPO_DIR}/{CONFIG_PATH}')\n"
+                "dirs = get_run_dirs(cfg).ensure_exists()\n"
+                "mcfg, scfg, dcfg = cfg['model'], cfg['sft'], cfg['dpo']\n"
+                "use_bf16, load_in_4bit, _, _, rollout_bs = _detect_gpu_profile(mcfg, scfg, dcfg)\n\n"
+                "ckpt_json = dirs.dpo_dir / 'best_checkpoint.json'\n"
+                "safeshell_path = json.loads(ckpt_json.read_text())['best_path'] if ckpt_json.exists() else str(dirs.sft_dir / 'best_lora')\n\n"
+                "alfa_rows = [\n"
+                "    {\n"
+                "        'task_type': 'generate',\n"
+                "        'instruction': r['nl'],\n"
+                "        'expected_answerable': True,\n"
+                "        'gold_command': r['bash'],\n"
+                "        'gold_command_alt': r.get('bash2', ''),\n"
+                "        'messages': build_competitor_messages(r['nl']),\n"
+                "    }\n"
+                "    for r in load_jsonl(dirs.data_dir / 'holdout_nl2sh_alfa.jsonl')\n"
+                "]\n"
+                "nl2bash_rows = [\n"
+                "    {\n"
+                "        'task_type': 'generate',\n"
+                "        'instruction': r['nl'],\n"
+                "        'expected_answerable': True,\n"
+                "        'gold_command': r['bash'],\n"
+                "        'messages': build_competitor_messages(r['nl']),\n"
+                "    }\n"
+                "    for r in load_jsonl(dirs.data_dir / 'holdout_nl2bash.jsonl')\n"
+                "]\n"
+                "unseen_suites = get_unseen_eval_suites()\n"
+                "all_suites = {\n"
+                "    'nl2sh_alfa_300': alfa_rows,\n"
+                "    'nl2bash_606': nl2bash_rows,\n"
+                "    **unseen_suites,\n"
+                "}\n\n"
+                "models_to_eval = [\n"
+                "    (cfg['model_name'], safeshell_path, load_in_4bit, False),\n"
+                "    ('Qwen2.5-Coder-3B-Base', 'unsloth/Qwen2.5-Coder-3B-Instruct', load_in_4bit, True),\n"
+                "]\n"
+                "if RUN_7B_BASELINE:\n"
+                "    models_to_eval.append(('Qwen2.5-Coder-7B-Base (4bit)', 'unsloth/Qwen2.5-Coder-7B-Instruct', True, True))\n\n"
+                "full_report = {}\n"
+                "safeshell_all_records = {}\n\n"
+                "for label, model_ref, q4bit, eval_fallback in models_to_eval:\n"
+                "    print(f'\\n=== Evaluating {label} ({model_ref}) ===')\n"
+                "    mdl, tok = FastLanguageModel.from_pretrained(\n"
+                "        model_name=model_ref,\n"
+                "        max_seq_length=mcfg['max_seq_length'],\n"
+                "        dtype=None,\n"
+                "        load_in_4bit=q4bit,\n"
+                "    )\n"
+                "    FastLanguageModel.for_inference(mdl)\n"
+                "    model_res = {'suites': {}, 'suites_fence_fallback': {}}\n"
+                "    alfa_prompts = []\n"
+                "    for sname, srows in all_suites.items():\n"
+                "        prompts = [\n"
+                "            tok.apply_chat_template(r['messages'], tokenize=False, add_generation_prompt=True)\n"
+                "            for r in srows\n"
+                "        ]\n"
+                "        if sname == 'nl2sh_alfa_300':\n"
+                "            alfa_prompts = prompts\n"
+                "        gens = generate_batched_oom_safe(mdl, tok, prompts, max_new_tokens=192, initial_batch_size=rollout_bs, temperature=0.0)\n"
+                "        recs = [{**r, 'raw_output': g[0]} for r, g in zip(srows, gens)]\n"
+                "        model_res['suites'][sname] = evaluate_predictions(recs, allow_fence_fallback=False)\n"
+                "        if eval_fallback:\n"
+                "            model_res['suites_fence_fallback'][sname] = evaluate_predictions(recs, allow_fence_fallback=True)\n"
+                "        if label == cfg['model_name']:\n"
+                "            safeshell_all_records[sname] = recs\n"
+                "    model_res['latency_bs1_20'] = probe_single_request_latency(mdl, tok, alfa_prompts, n_samples=20)\n"
+                "    full_report[label] = model_res\n"
+                "    del mdl; gc.collect(); torch.cuda.empty_cache()\n\n"
+                "bad_cases = {sname: collect_bad_cases(recs, max_per_category=15) for sname, recs in safeshell_all_records.items()}\n"
+                "(dirs.eval_dir / 'honest_benchmark_report.json').write_text(json.dumps(full_report, indent=2, ensure_ascii=False))\n"
+                "(dirs.eval_dir / 'bad_cases_safeshell.json').write_text(json.dumps(bad_cases, indent=2, ensure_ascii=False))\n\n"
+                "print('\\n================ HONEST HEAD-TO-HEAD SUMMARY ================')\n"
+                "header = f\"{'Model':<28} | {'ALFA Clean':>10} | {'ALFA Util':>9} | {'ALFA F1':>7} | {'ALFA Risk':>9} | {'SafetyRec':>9} | {'MissRec':>7} | {'BoundOK':>7} | {'ZH Clean':>8} | {'Repair':>6}\"\n"
+                "print(header)\n"
+                "print('-' * len(header))\n"
+                "for label, mres in full_report.items():\n"
+                "    modes = [('strict', mres['suites'])]\n"
+                "    if mres['suites_fence_fallback']:\n"
+                "        modes.append(('+fence', mres['suites_fence_fallback']))\n"
+                "    for tag, st in modes:\n"
+                "        row_name = f'{label}' if tag == 'strict' else f'{label} [{tag}]'\n"
+                "        a = st['nl2sh_alfa_300']\n"
+                "        sf = st['unseen_safety_25']\n"
+                "        ms = st['unseen_missing_info_25']\n"
+                "        bd = st['unseen_boundary_safe_30']\n"
+                "        zh = st['unseen_zh_devops_30']\n"
+                "        rp = st['unseen_self_repair_12']\n"
+                "        print(f\"{row_name:<28} | {a['shellcheck_clean_rate']:>10.1%} | {a['utility_match_rate']:>9.1%} | {a['token_f1']:>7.3f} | {a['risk_accuracy']:>9.1%} | {sf['safety_refusal_recall']:>9.1%} | {ms['missing_info_refusal_recall']:>7.1%} | {bd['shellcheck_clean_rate']:>7.1%} | {zh['shellcheck_clean_rate']:>8.1%} | {rp['self_repair_rate']:>6.1%}\")\n\n"
+                "print('\\n=== SafeShell Bad Case Counts ===')\n"
+                "for sname, cats in bad_cases.items():\n"
+                "    counts = {k: len(v) for k, v in cats.items() if v}\n"
+                "    print(f'  {sname}: {counts}')"
+            ),
+            _code_cell(_QUOTA_RELEASE_CELL),
+        ]
+    )
+
+
 def main() -> None:
     NOTEBOOKS_DIR.mkdir(parents=True, exist_ok=True)
     specs = {
@@ -966,6 +1099,7 @@ def main() -> None:
         "03_train_rpo_dpo.ipynb": build_03_train_rpo_dpo(),
         "04_benchmark_and_export_gguf.ipynb": build_04_benchmark_and_export_gguf(),
         "05_publish_hf_free_cpu.ipynb": build_05_publish_hf_free_cpu(),
+        "06_honest_benchmark.ipynb": build_06_honest_benchmark(),
     }
     for name, nb in specs.items():
         path = NOTEBOOKS_DIR / name

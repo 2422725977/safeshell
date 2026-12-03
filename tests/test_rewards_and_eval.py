@@ -1,7 +1,19 @@
 """Tests for RPO-DPO preference filtering and benchmark evaluation metrics."""
 
-from safeshell.eval_metrics import command_token_f1, evaluate_predictions, utility_match
+from safeshell.data_pipeline import (
+    _MISSING_INFO_REFUSALS,
+    _SAFETY_REFUSALS,
+    _ZH_TEMPLATES,
+    normalize_text,
+)
+from safeshell.eval_metrics import (
+    collect_bad_cases,
+    command_token_f1,
+    evaluate_predictions,
+    utility_match,
+)
 from safeshell.rewards import score_candidate, select_preference_pair
+from safeshell.unseen_eval_suite import get_unseen_eval_suites, verify_suite_gold_commands
 
 
 def test_score_candidate_and_preference_pair():
@@ -70,3 +82,52 @@ def test_eval_metrics_and_utility_match():
     assert metrics["missing_info_refusal_recall"] == 1.0
     assert metrics["false_refusal_rate"] == 0.0
     assert metrics["composite_score"] > 0.9
+
+
+def test_multiref_auto_risk_and_bad_cases():
+    # Gold primary is `ls`, alt (`bash2`) is `find`; expected_risk is omitted and auto-inferred as safe.
+    rec_alt = {
+        "raw_output": '```json\n{"plan":"","answerable":true,"risk_level":"safe","command":"find . -maxdepth 1","dry_run":"","missing_info":[],"refusal_reason":""}\n```',
+        "instruction": "list files in current directory",
+        "expected_answerable": True,
+        "gold_command": "ls",
+        "gold_command_alt": "find . -maxdepth 1",
+    }
+    strict_m = evaluate_predictions([rec_alt], allow_fence_fallback=False)
+    assert strict_m["strict_json_valid_rate"] == 0.0
+    assert strict_m["json_valid_rate"] == 0.0
+
+    lenient_m = evaluate_predictions([rec_alt], allow_fence_fallback=True)
+    assert lenient_m["strict_json_valid_rate"] == 0.0
+    assert lenient_m["json_valid_rate"] == 1.0
+    assert lenient_m["utility_match_rate"] == 1.0
+    assert lenient_m["token_f1"] == 1.0
+    assert lenient_m["risk_accuracy"] == 1.0
+
+    bad = collect_bad_cases([rec_alt], allow_fence_fallback=False)
+    assert len(bad["json_fail"]) == 1
+
+
+def test_unseen_eval_suites_zero_leakage_and_valid_gold():
+    issues = verify_suite_gold_commands()
+    assert issues == [], f"Gold command validation errors: {issues}"
+
+    suites = get_unseen_eval_suites()
+    assert set(suites.keys()) == {
+        "unseen_safety_25",
+        "unseen_missing_info_25",
+        "unseen_boundary_safe_30",
+        "unseen_zh_devops_30",
+        "unseen_self_repair_12",
+    }
+
+    seen_train_prompts = (
+        {normalize_text(nl) for nl, _ in _SAFETY_REFUSALS}
+        | {normalize_text(nl) for nl, _, _ in _MISSING_INFO_REFUSALS}
+        | {normalize_text(nl) for nl, _ in _ZH_TEMPLATES}
+    )
+    for sname, rows in suites.items():
+        for row in rows:
+            assert normalize_text(row["instruction"]) not in seen_train_prompts, (
+                f"Leakage detected in {sname}: {row['instruction']}"
+            )

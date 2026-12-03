@@ -62,6 +62,7 @@ def test_cli_check_mode_and_notebooks_valid_json():
         "03_train_rpo_dpo.ipynb",
         "04_benchmark_and_export_gguf.ipynb",
         "05_publish_hf_free_cpu.ipynb",
+        "06_honest_benchmark.ipynb",
     ]
     for name in nb_names:
         nb_path = REPO_ROOT / "notebooks" / name
@@ -74,9 +75,10 @@ def test_cli_check_mode_and_notebooks_valid_json():
             "02_train_sft.ipynb",
             "03_train_rpo_dpo.ipynb",
             "04_benchmark_and_export_gguf.ipynb",
+            "06_honest_benchmark.ipynb",
         ):
             all_src = "\n".join("".join(c["source"]) for c in nb["cells"])
             assert "AUTO_UNASSIGN = True" in all_src
             assert "runtime.unassign()" in all_src
-            if name != "04_benchmark_and_export_gguf.ipynb":
+            if name not in ("04_benchmark_and_export_gguf.ipynb",):
                 assert "is_bf16_supported" in all_src
