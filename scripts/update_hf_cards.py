@@ -38,8 +38,8 @@ def main() -> None:
     args = parser.parse_args()
 
     targets = [
-        ("SafeShell-3B", "unsloth/Qwen2.5-Coder-3B-Instruct", f"{args.hf_user}/SafeShell-3B-GGUF"),
-        ("SafeShell-1.5B", "unsloth/Qwen2.5-Coder-1.5B-Instruct", f"{args.hf_user}/SafeShell-1.5B-GGUF"),
+        ("SafeShell-3B-v3", "unsloth/Qwen2.5-Coder-3B-Instruct", f"{args.hf_user}/SafeShell-3B-v3-GGUF"),
+        ("SafeShell-3B-v3", "unsloth/Qwen2.5-Coder-3B-Instruct", f"{args.hf_user}/SafeShell-3B-v3-LoRA"),
     ]
 
     api = None

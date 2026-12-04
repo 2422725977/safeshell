@@ -938,7 +938,7 @@ def publish_hf_cpu(hf_namespace: str, hf_token: str) -> dict[str, Any]:
 
     os.environ["HF_HUB_ENABLE_HF_TRANSFER"] = "1"
     login(token=hf_token)
-    api = HfApi()
+    api = HfApi(token=hf_token)
 
     cfg = load_config(f"/app/{CONFIG_REL}")
     dirs = get_run_dirs(cfg, base_override="/vol/safeshell")
@@ -949,9 +949,11 @@ def publish_hf_cpu(hf_namespace: str, hf_token: str) -> dict[str, Any]:
     api.create_repo(gguf_repo, repo_type="model", exist_ok=True)
     api.create_repo(lora_repo, repo_type="model", exist_ok=True)
 
-    checksums = json.loads((dirs.gguf_dir / "checksums.json").read_text(encoding="utf-8"))
+    checksums_path = dirs.gguf_dir / "checksums.json"
+    checksums = json.loads(checksums_path.read_text(encoding="utf-8"))
     for gguf_path in sorted(dirs.gguf_dir.rglob("*.gguf")):
         api.upload_file(path_or_fileobj=str(gguf_path), path_in_repo=gguf_path.name, repo_id=gguf_repo, repo_type="model")
+    api.upload_file(path_or_fileobj=str(checksums_path), path_in_repo="checksums.json", repo_id=gguf_repo, repo_type="model")
 
     best_lora = json.loads((dirs.dpo_dir / "best_checkpoint.json").read_text(encoding="utf-8"))["best_path"]
     api.upload_folder(folder_path=best_lora, repo_id=lora_repo, repo_type="model", ignore_patterns=["README.md"])
@@ -970,9 +972,14 @@ def publish_hf_cpu(hf_namespace: str, hf_token: str) -> dict[str, Any]:
     verified: dict[str, Any] = {}
     for fname, exp in checksums.items():
         sib = remote.get(fname)
-        assert sib is not None and sib.size == exp["size_bytes"], f"Size mismatch for {fname}"
-        assert sib.lfs and sib.lfs.get("sha256") == exp["sha256"], f"SHA256 mismatch for {fname}"
-        verified[fname] = {"size_bytes": sib.size, "sha256": exp["sha256"]}
+        assert sib is not None, f"Missing uploaded file in repo: {fname}"
+        remote_size = sib.size if sib.size is not None else (
+            sib.lfs.get("size") if isinstance(sib.lfs, dict) else getattr(sib.lfs, "size", None)
+        )
+        remote_sha = sib.lfs.get("sha256") if isinstance(sib.lfs, dict) else getattr(sib.lfs, "sha256", None)
+        assert remote_size == exp["size_bytes"], f"Size mismatch for {fname}: {remote_size} != {exp['size_bytes']}"
+        assert remote_sha == exp["sha256"], f"SHA256 mismatch for {fname}: {remote_sha} != {exp['sha256']}"
+        verified[fname] = {"size_bytes": remote_size, "sha256": remote_sha}
 
     return {"gguf_repo": gguf_repo, "lora_repo": lora_repo, "verified": verified}
 
