@@ -9,7 +9,7 @@ from safeshell.prompts import (
     build_generate_messages,
     build_repair_messages,
 )
-from safeshell.schema import parse_model_output, strip_think_tags
+from safeshell.schema import SAFESHELL_JSON_SCHEMA, parse_model_output, strip_think_tags
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -39,6 +39,14 @@ def test_parse_model_output_strict_and_fallback():
     p_fb, _ = parse_model_output(fenced, allow_fence_fallback=True)
     assert p_fb is not None
     assert p_fb.command == "df -h"
+
+    # Raw literal tab inside JSON string: strict rejects, fallback escapes & recovers
+    raw_tab = '{"plan":"","answerable":true,"risk_level":"safe","command":"echo \\"hi\tworld\\"","dry_run":"","missing_info":[],"refusal_reason":""}'
+    p_tab_strict, _ = parse_model_output(raw_tab, allow_fence_fallback=False)
+    assert p_tab_strict is None
+    p_tab_fb, _ = parse_model_output(raw_tab, allow_fence_fallback=True)
+    assert p_tab_fb is not None and "hi" in p_tab_fb.command
+    assert "answerable" in SAFESHELL_JSON_SCHEMA.get("properties", {})
 
 
 def test_parse_semantic_invariants():

@@ -5,6 +5,8 @@ from safeshell.data_pipeline import (
     RawPair,
     build_dataset_splits,
     generate_chinese_pairs,
+    generate_demonstrative_missing_records,
+    generate_implicit_cwd_and_var_pairs,
     generate_scoped_risky_pairs,
     is_valid_distilled_missing_record,
     mutate_for_self_repair,
@@ -143,3 +145,16 @@ def test_distilled_missing_filter_and_scoped_risky_aug():
         assert normalize_text(p.nl) not in unseen_nl
         risks.add(classify_risk(p.bash))
     assert "destructive" in risks and "caution" in risks
+
+    cwd_pairs = generate_implicit_cwd_and_var_pairs(50, seed=9)
+    assert len(cwd_pairs) == 50
+    for p in cwd_pairs:
+        ok, err = check_bash_syntax(p.bash)
+        assert ok is True, f"Broken implicit CWD/var syntax: {p.bash} ({err})"
+        assert normalize_text(p.nl) not in unseen_nl
+
+    demo_miss = generate_demonstrative_missing_records(40, seed=9)
+    assert len(demo_miss) == 40
+    for rec in demo_miss:
+        assert rec["expected_answerable"] is False
+        assert normalize_text(rec["instruction"]) not in unseen_nl

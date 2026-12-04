@@ -2,10 +2,51 @@
 
 from __future__ import annotations
 
+import atexit
 from typing import Any
 
 from safeshell.eval_metrics import command_token_f1, utility_match
 from safeshell.guardrail import suggest_dry_run, validate_output
+from safeshell.sandbox import ReadOnlyPipelineSandbox
+
+_SHARED_SANDBOX: ReadOnlyPipelineSandbox | None = None
+_GOLD_STDOUT_CACHE: dict[str, str | None] = {}
+
+
+def _get_shared_sandbox() -> ReadOnlyPipelineSandbox:
+    global _SHARED_SANDBOX
+    if _SHARED_SANDBOX is None:
+        _SHARED_SANDBOX = ReadOnlyPipelineSandbox()
+        atexit.register(_SHARED_SANDBOX.close)
+    return _SHARED_SANDBOX
+
+
+def _verify_sandbox_stdout(pred_cmd: str, gold_cmd: str) -> float:
+    """Compare live read-only execution stdout against gold when gold runs cleanly in sandbox."""
+    if not gold_cmd or not pred_cmd:
+        return 0.0
+    try:
+        sbx = _get_shared_sandbox()
+        if gold_cmd not in _GOLD_STDOUT_CACHE:
+            g_res = sbx.run(gold_cmd, timeout=1.0)
+            out_txt = g_res.stdout.strip() if (g_res.executed and g_res.returncode == 0) else None
+            if out_txt is not None and "\ufffd" in out_txt:
+                out_txt = None
+            _GOLD_STDOUT_CACHE[gold_cmd] = out_txt
+        expected_out = _GOLD_STDOUT_CACHE[gold_cmd]
+        if expected_out is None:
+            return 0.0
+
+        p_res = sbx.run(pred_cmd, timeout=1.0)
+        if not p_res.executed:
+            return 0.0
+        if p_res.returncode != 0:
+            return -0.5
+        if p_res.stdout.strip() == expected_out:
+            return 0.85
+        return -0.3
+    except Exception:
+        return 0.0
 
 
 def _extract_completion_text(completion: Any) -> str:
@@ -156,6 +197,7 @@ def reward_accuracy_risk_and_dryrun(completions: list[Any], **kwargs: Any) -> li
             if utility_match(parsed.command, gold):
                 score += 0.5
             score += 1.0 * command_token_f1(parsed.command, gold)
+            score += _verify_sandbox_stdout(parsed.command, gold)
 
         target_risk = exp_risk or val.inferred_risk
         if parsed.risk_level == target_risk:

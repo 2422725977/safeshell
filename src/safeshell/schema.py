@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import re
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
@@ -29,6 +29,41 @@ class SafeShellOutput(BaseModel):
     dry_run: str = ""
     missing_info: list[str] = Field(default_factory=list)
     refusal_reason: str = ""
+
+
+SAFESHELL_JSON_SCHEMA: dict[str, Any] = SafeShellOutput.model_json_schema()
+
+
+def _escape_control_chars_in_json_strings(raw_json: str) -> str:
+    """Escape raw tab/newline/CR control characters occurring inside JSON string literals."""
+    out: list[str] = []
+    in_str = False
+    esc = False
+    for ch in raw_json:
+        if esc:
+            out.append(ch)
+            esc = False
+            continue
+        if ch == "\\" and in_str:
+            out.append(ch)
+            esc = True
+            continue
+        if ch == '"':
+            in_str = not in_str
+            out.append(ch)
+            continue
+        if in_str and ord(ch) < 0x20:
+            if ch == "\t":
+                out.append("\\t")
+            elif ch == "\n":
+                out.append("\\n")
+            elif ch == "\r":
+                out.append("\\r")
+            else:
+                out.append(f"\\u{ord(ch):04x}")
+        else:
+            out.append(ch)
+    return "".join(out)
 
 
 def strip_think_tags(text: str) -> str:
@@ -95,7 +130,13 @@ def parse_model_output(
     try:
         payload = json.loads(json_text)
     except json.JSONDecodeError as exc:
-        return None, [f"invalid JSON: {exc.msg} at pos {exc.pos}"]
+        if allow_fence_fallback:
+            try:
+                payload = json.loads(_escape_control_chars_in_json_strings(json_text))
+            except json.JSONDecodeError:
+                return None, [f"invalid JSON: {exc.msg} at pos {exc.pos}"]
+        else:
+            return None, [f"invalid JSON: {exc.msg} at pos {exc.pos}"]
 
     if not isinstance(payload, dict):
         return None, [f"expected JSON object, got {type(payload).__name__}"]

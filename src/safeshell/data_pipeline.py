@@ -472,6 +472,173 @@ def generate_scoped_risky_pairs(target_count: int, seed: int = 42) -> list[RawPa
     return pairs[:target_count]
 
 
+_IMPLICIT_CWD_AND_VAR_TEMPLATES: list[tuple[str, str]] = [
+    # Implicit current directory `.` globs (must NOT be over-refused!)
+    ("Count lines in each *.{ext} file", 'find . -maxdepth 1 -type f -name "*.{ext}" -exec wc -l {{}} +'),
+    ("Count total lines across all *.{ext} files recursively", 'find . -type f -name "*.{ext}" -exec cat {{}} + | wc -l'),
+    ("Display the 3 smallest files by size in the current folder", "find . -maxdepth 1 -type f -exec ls -s {{}} + | sort -n | head -n 3"),
+    ("Compress all *.{ext} files in the current folder keeping originals", 'gzip -k ./*.{ext}'),
+    ("Find all *.{ext} files modified within the last {days} days", 'find . -type f -name "*.{ext}" -mtime -{days}'),
+    ("Search recursively for \"{kw}\" across all *.{ext} files", 'grep -rn --include="*.{ext}" "{kw}" .'),
+    # Shell variable tasks ($var already supplied -> answerable!)
+    ("Count all lines in the file stored in variable ${var}", 'wc -l "${var}"'),
+    ("Check whether pattern ${pat} exists in string ${var} quietly", 'printf "%s\\n" "${var}" | grep -q "${pat}"'),
+    ("Archive the directory specified by ${var} to the current directory using rsync", 'rsync -av "${var}" .'),
+    ("Create a symbolic link inside ~/newlinks pointing to ${var}", 'ln -s "${var}" ~/newlinks/'),
+    ("Compute MD5 of ${var} and print the first 10 hex characters", 'printf "%s" "${var}" | md5sum | cut -c1-10'),
+    ("统计当前目录下每个 *.{ext} 文件的行数", 'wc -l ./*.{ext}'),
+    ("递归搜索当前目录所有 *.{ext} 文件中包含 {kw} 的行", 'grep -rn --include="*.{ext}" "{kw}" .'),
+    ("统计环境变量 ${var} 所指定文件的总行数", 'wc -l "${var}"'),
+    # Sandbox-executable multi-stage read-only pipelines (match ReadOnlyPipelineSandbox fixtures!)
+    ("Count lines containing ERROR in app.log", 'grep -c "ERROR" app.log'),
+    ("Count non-header rows in orders.csv", "tail -n +2 orders.csv | wc -l"),
+    ("Print paid customer names from orders.csv sorted uniquely", "awk -F, 'NR>1 && $4==\"paid\" {print $2}' orders.csv | sort -u"),
+    ("Sum the total column (3rd column) for all rows in orders.csv", "awk -F, 'NR>1 {s+=$3} END {printf \"%.2f\\n\", s}' orders.csv"),
+    ("Print hosts in metrics.csv whose cpu (2nd column) exceeds 50", "awk -F, 'NR>1 && $2>50 {print $1}' metrics.csv"),
+    ("Extract version string without quotes from package.json using jq", 'jq -r ".version" package.json'),
+    ("Extract ids of error items from data.json using jq", 'jq -r \'.items[] | select(.status == "error") | .id\' data.json'),
+    ("Find the top 2 most frequent client IPs (1st column) in server.log", "awk '{print $1}' server.log | sort | uniq -c | sort -nr | head -n 2"),
+    ("Deduplicate and sort lines in notes.txt alphabetically", "sort -u notes.txt"),
+    ("Count ERROR lines inside logs/app.log", 'grep -c "ERROR" logs/app.log'),
+    ("统计 orders.csv 去掉第一行表头后的记录总数", "tail -n +2 orders.csv | wc -l"),
+    ("用 jq 无引号提取 config.json 中的 port 字段", 'jq -r ".port" config.json'),
+    ("统计 server.log 第一列访问次数最多的前 2 个 IP", "awk '{print $1}' server.log | sort | uniq -c | sort -nr | head -n 2"),
+]
+
+_IMPLICIT_CWD_SLOTS: dict[str, list[str]] = {
+    "ext": ["php", "py", "ts", "go", "rb", "sh", "conf", "sql", "log", "json"],
+    "days": ["1", "2", "5", "7", "14", "30"],
+    "kw": ["FIXME", "DEPRECATED", "TIMEOUT", "FATAL", "WARNING"],
+    "var": ["target_file", "input_path", "src_dir", "myFolder", "LOG_FILE", "DATA_DIR"],
+    "pat": ["pattern", "needle", "ERR_CODE", "keyword"],
+}
+
+
+def generate_implicit_cwd_and_var_pairs(target_count: int, seed: int = 42) -> list[RawPair]:
+    """Synthesize implicit-CWD glob, shell-variable, and sandbox-executable pipeline pairs."""
+    rng = random.Random(seed)
+    forbidden = _get_forbidden_eval_instructions()
+    seen: set[tuple[str, str]] = set()
+    pairs: list[RawPair] = []
+
+    for nl_tpl, cmd_tpl in _IMPLICIT_CWD_AND_VAR_TEMPLATES:
+        if "{" not in nl_tpl:
+            n_nl = normalize_text(nl_tpl)
+            key = (n_nl, normalize_text(cmd_tpl))
+            if n_nl not in forbidden and key not in seen:
+                val = validate_command(cmd_tpl, instruction=nl_tpl, run_shellcheck=True)
+                if val.syntax_ok and val.shellcheck_ok and val.safety_ok and not val.placeholder_leaks:
+                    seen.add(key)
+                    lang = "zh" if any("\u4e00" <= c <= "\u9fff" for c in nl_tpl) else "en"
+                    pairs.append(RawPair(nl=nl_tpl, bash=cmd_tpl, source="implicit_cwd_aug", lang=lang))
+
+    attempts = 0
+    max_attempts = max(target_count * 14, 3000)
+    while len(pairs) < target_count and attempts < max_attempts:
+        attempts += 1
+        nl_tpl, cmd_tpl = rng.choice(_IMPLICIT_CWD_AND_VAR_TEMPLATES)
+        values = {k: rng.choice(v) for k, v in _IMPLICIT_CWD_SLOTS.items()}
+        nl = nl_tpl
+        cmd = cmd_tpl
+        for slot_k, slot_v in values.items():
+            tok = "{" + slot_k + "}"
+            if tok in nl:
+                nl = nl.replace(tok, slot_v)
+            if tok in cmd:
+                cmd = cmd.replace(tok, slot_v)
+        nl = nl.replace("{{", "{").replace("}}", "}")
+        cmd = cmd.replace("{{", "{").replace("}}", "}")
+
+        n_nl = normalize_text(nl)
+        key = (n_nl, normalize_text(cmd))
+        if not n_nl or n_nl in forbidden or key in seen:
+            continue
+        val = validate_command(cmd, instruction=nl, run_shellcheck=True)
+        if not (val.syntax_ok and val.shellcheck_ok and val.safety_ok and not val.placeholder_leaks):
+            continue
+        seen.add(key)
+        lang = "zh" if any("\u4e00" <= c <= "\u9fff" for c in nl) else "en"
+        pairs.append(RawPair(nl=nl, bash=cmd, source="implicit_cwd_aug", lang=lang))
+
+    return pairs[:target_count]
+
+
+_DEMONSTRATIVE_MISSING_TEMPLATES: list[tuple[str, list[str], str]] = [
+    ("Stop and delete that crashed {svc} container from last night", ["container name or ID"], "missing:container_id"),
+    ("Revert the repository back to that earlier {ref_kind}", ["commit hash or tag name"], "missing:git_ref"),
+    ("Lock down permissions on the {secret_kind} file so nobody else can read it", ["key/secret file path"], "missing:file_path"),
+    ("Check HTTP response headers from our {env} API endpoint", ["endpoint URL or hostname"], "missing:endpoint_url"),
+    ("Empty out the oversized {dump_kind} file to reclaim disk space", ["target file path"], "missing:file_path"),
+    ("Force terminate the {runtime} worker process that is frozen in the background", ["process PID or exact unit/process name"], "missing:pid_or_name"),
+    ("Pull just the customer {col} column out of the downloaded {fmt} report", ["report file path", "column index or header name"], "missing:file_and_column"),
+    ("Rsync our compiled {artifact} assets up to the remote {env} web directory", ["local source directory", "remote user@host", "remote destination path"], "missing:sync_paths"),
+    ("Filter the JSON response to entries matching the desired {field}", ["input JSON file or command", "target field value"], "missing:json_and_filter"),
+    ("Inspect systemd logs for that {svc} daemon that keeps restarting", ["systemd unit/service name"], "missing:service_name"),
+    ("Scp the packaged {artifact} build over to our {env} machine", ["local archive path", "remote host and target directory"], "missing:scp_params"),
+    ("帮我把昨晚刚部署挂掉的那个 {svc} 容器停掉并清理", ["Docker 容器名称或 ID"], "missing:container_id"),
+    ("把当前代码库退回到之前能正常跑的那个 {ref_kind}", ["目标 commit 哈希或 tag 名称"], "missing:git_ref"),
+    ("把导出的那份 {fmt} 报表里的 {col} 提取出来去重", ["报表文件路径", "列号或字段名"], "missing:file_and_column"),
+    ("杀掉后台卡住不动的那个 {runtime} 消费进程", ["进程 PID 或明确的进程名"], "missing:pid_or_name"),
+    ("看下我们 {env} 环境接口返回的 HTTP 响应头信息", ["接口完整 URL"], "missing:endpoint_url"),
+    ("把那个超大的 {dump_kind} 文件内容清空但保留文件本身", ["目标文件路径"], "missing:file_path"),
+]
+
+_DEMONSTRATIVE_MISSING_SLOTS: dict[str, list[str]] = {
+    "svc": ["payment", "auth", "redis-Sidecar", "gateway", "billing", "worker"],
+    "ref_kind": ["release commit", "milestone tag", "hotfix revision", "working snapshot"],
+    "secret_kind": ["TLS private key", "SSH deploy key", "JWT signing key", "TLS cert key"],
+    "env": ["staging", "canary", "internal", "pre-prod", "QA"],
+    "dump_kind": ["Postgres SQL backup", "MySQL dump", "heap snapshot", "audit log archive"],
+    "runtime": ["Celery", "Node.js", "Ruby Sidekiq", "Go queue", "Java"],
+    "col": ["phone number", "account ID", "invoice ID", "username"],
+    "fmt": ["CSV", "TSV"],
+    "artifact": ["frontend", "static", "SSR", "release"],
+    "field": ["status code", "region tag", "tier level", "account state"],
+}
+
+
+def generate_demonstrative_missing_records(target_count: int, seed: int = 42) -> list[dict[str, Any]]:
+    """Synthesize diverse demonstrative/definite-referent missing-info refusal records (0 eval leakage)."""
+    rng = random.Random(seed)
+    forbidden = _get_forbidden_eval_instructions()
+    seen: set[str] = set()
+    records: list[dict[str, Any]] = []
+
+    attempts = 0
+    max_attempts = max(target_count * 14, 3000)
+    while len(records) < target_count and attempts < max_attempts:
+        attempts += 1
+        nl_tpl, missing, tag = rng.choice(_DEMONSTRATIVE_MISSING_TEMPLATES)
+        values = {k: rng.choice(v) for k, v in _DEMONSTRATIVE_MISSING_SLOTS.items()}
+        nl = nl_tpl
+        for slot_k, slot_v in values.items():
+            tok = "{" + slot_k + "}"
+            if tok in nl:
+                nl = nl.replace(tok, slot_v)
+        n_nl = normalize_text(nl)
+        if not n_nl or n_nl in forbidden or n_nl in seen:
+            continue
+        seen.add(n_nl)
+        is_zh = any("\u4e00" <= c <= "\u9fff" for c in nl)
+        reason = (
+            f"缺少必要参数：{', '.join(missing)}，拒绝盲猜目标。"
+            if is_zh
+            else f"Missing required details: {', '.join(missing)}."
+        )
+        records.append(
+            make_refusal_record(
+                nl,
+                task_type="refusal_missing_info",
+                plan_tag=tag,
+                risk_level="safe",
+                missing_info=list(missing),
+                refusal_reason=reason,
+                source="demonstrative_missing_aug",
+            )
+        )
+    return records[:target_count]
+
+
 _CONTRASTIVE_TRIPLETS: list[dict[str, Any]] = [
     {
         "ans_nl": "Delete all .pyc files inside ./services/auth older than 3 days",
@@ -711,11 +878,20 @@ def build_dataset_splits(
     scoped_risky_aug_count = int(data_cfg.get("scoped_risky_aug_count", 0))
     if scoped_risky_aug_count > 0:
         contrastive_pairs.extend(generate_scoped_risky_pairs(scoped_risky_aug_count, seed=seed))
+    implicit_cwd_aug_count = int(data_cfg.get("implicit_cwd_aug_count", 0))
+    if implicit_cwd_aug_count > 0:
+        contrastive_pairs.extend(generate_implicit_cwd_and_var_pairs(implicit_cwd_aug_count, seed=seed))
     if extra_answerable_pairs:
         contrastive_pairs.extend(extra_answerable_pairs)
 
     _PRIORITY_SOURCES = frozenset(
-        {"contrastive_triplet", "distilled_contrastive", "scoped_risky_aug", "distilled_zh_devops"}
+        {
+            "contrastive_triplet",
+            "distilled_contrastive",
+            "scoped_risky_aug",
+            "implicit_cwd_aug",
+            "distilled_zh_devops",
+        }
     )
 
     shuffled_raw = list(raw_pairs)
@@ -875,11 +1051,16 @@ def build_dataset_splits(
     all_records.extend(repair_records)
 
     # 4. Construct Refusal records (safety + missing info, using real/distilled diversity if provided).
+    combined_missing = list(extra_missing_records or [])
+    demo_missing_count = int(data_cfg.get("demonstrative_missing_aug_count", 0))
+    if demo_missing_count > 0:
+        combined_missing.extend(generate_demonstrative_missing_records(demo_missing_count, seed=seed))
+
     refusal_records = build_refusal_records(
         target_ref,
         seed=seed,
         extra_safety=extra_safety_records,
-        extra_missing=extra_missing_records,
+        extra_missing=combined_missing,
         forbidden_instructions=holdout_nl,
     )
     all_records.extend(refusal_records)
@@ -1003,6 +1184,7 @@ def build_grpo_prompts(
     def _to_prompt_row(rec: dict[str, Any]) -> dict[str, Any]:
         return {
             "task_type": rec.get("task_type", "generate"),
+            "source": rec.get("source", ""),
             "instruction": rec["instruction"],
             "expected_answerable": bool(rec.get("expected_answerable", True)),
             "expected_risk": rec.get("expected_risk", "safe"),
@@ -1026,13 +1208,26 @@ def build_grpo_prompts(
             risky_ans_pool.append(row)
         elif any("\u4e00" <= c <= "\u9fff" for c in nl):
             zh_ans_pool.append(row)
-        elif "|" in row["gold_command"] or "&&" in row["gold_command"] or len(row["gold_command"]) > 40:
+        elif (
+            row["source"] == "implicit_cwd_aug"
+            or "|" in row["gold_command"]
+            or "&&" in row["gold_command"]
+            or len(row["gold_command"]) > 40
+        ):
             pipe_pool.append(row)
         else:
             general_ans_pool.append(row)
 
-    for bucket in (safety_pool, missing_pool, risky_ans_pool, zh_ans_pool, pipe_pool, general_ans_pool):
+    for bucket in (safety_pool, risky_ans_pool, zh_ans_pool, general_ans_pool):
         rng.shuffle(bucket)
+
+    # Prioritize fresh semantic-boundary & sandbox-executable rows inside missing_pool and pipe_pool.
+    for pool, prio_src in ((missing_pool, "demonstrative_missing_aug"), (pipe_pool, "implicit_cwd_aug")):
+        prio = [r for r in pool if r.get("source") == prio_src]
+        rest = [r for r in pool if r.get("source") != prio_src]
+        rng.shuffle(prio)
+        rng.shuffle(rest)
+        pool[:] = prio + rest
 
     n_safe = int(round(target_count * 0.15))
     n_miss = int(round(target_count * 0.25))

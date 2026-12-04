@@ -42,7 +42,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--model",
-        default="hf.co/SafeShell/SafeShell-3B-GGUF:Q8_0",
+        default="hf.co/xiain/SafeShell-3B-v4-GGUF:Q8_0",
         help="Model name/tag for the backend.",
     )
     parser.add_argument(

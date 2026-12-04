@@ -199,6 +199,18 @@ def test_grpo_rewards_and_contrastive_refusals():
     assert compute_grpo_total_reward(good_scoped, meta_scoped)["accuracy_risk_dryrun"] - compute_grpo_total_reward(wrong_risk, meta_scoped)["accuracy_risk_dryrun"] >= 1.5
     assert _SCOPED_RISKY_TEMPLATES  # ensure non-empty template bank
 
+    # Execution-Verified Sandbox RLVR: equivalent stdout pipeline beats logically wrong pipeline!
+    meta_exec = {
+        "instruction": "Count non-header rows in orders.csv",
+        "expected_answerable": True,
+        "expected_risk": "safe",
+        "gold_command": "tail -n +2 orders.csv | wc -l",
+        "task_type": "generate",
+    }
+    equiv_awk = '{"plan":"awk -> wc","answerable":true,"risk_level":"safe","command":"awk \\"NR>1\\" orders.csv | wc -l","dry_run":"","missing_info":[],"refusal_reason":""}'
+    buggy_awk = '{"plan":"head -> wc","answerable":true,"risk_level":"safe","command":"head -n 1 orders.csv | wc -l","dry_run":"","missing_info":[],"refusal_reason":""}'
+    assert compute_grpo_total_reward(equiv_awk, meta_exec)["total"] > compute_grpo_total_reward(buggy_awk, meta_exec)["total"] + 1.0
+
 
 def test_fair_eval_track1_raw_commands():
     is_ref, cmd = extract_raw_command("<think>ok</think>\n```bash\n$ ls -la ./logs\n```")

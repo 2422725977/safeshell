@@ -103,6 +103,43 @@ class ReadOnlyPipelineSandbox:
         sub.mkdir(exist_ok=True)
         (sub / "old.log").write_text("legacy line 1\nlegacy line 2\n", encoding="utf-8")
 
+        # Additional rich DevOps fixtures for Execution-Verified RLVR (GRPO).
+        (self.root / "orders.csv").write_text(
+            "order_id,customer,total,status\n101,alice,49.50,paid\n102,bob,120.00,pending\n103,carol,85.00,paid\n104,alice,15.00,cancelled\n",
+            encoding="utf-8",
+        )
+        (self.root / "metrics.csv").write_text(
+            "host,cpu,mem\nnode-1,42,68\nnode-2,91,84\nnode-3,17,35\n",
+            encoding="utf-8",
+        )
+        (self.root / "config.json").write_text(
+            json.dumps(
+                {
+                    "env": "prod",
+                    "port": 8080,
+                    "features": {"audit": True, "beta": False},
+                    "replicas": 3,
+                },
+                indent=2,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        (self.root / "package.json").write_text(
+            json.dumps({"name": "safeshell-demo", "version": "1.4.2", "private": True}, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        (self.root / "server.log").write_text(
+            "10.0.0.1 GET /health 200\n10.0.0.2 POST /login 401\n10.0.0.1 GET /metrics 200\n10.0.0.3 GET /api 500\n10.0.0.1 GET /api 200\n",
+            encoding="utf-8",
+        )
+        logs_dir = self.root / "logs"
+        logs_dir.mkdir(exist_ok=True)
+        (logs_dir / "app.log").write_text("INFO boot\nERROR disk full\nWARN retry\nERROR timeout\n", encoding="utf-8")
+        src_dir = self.root / "src"
+        src_dir.mkdir(exist_ok=True)
+        (src_dir / "main.py").write_text("# TODO: refactor\ndef main():\n    return 0\n", encoding="utf-8")
+
     def is_allowed(self, command: str) -> tuple[bool, str]:
         """Verify command passes guardrail and only invokes allowlisted read-only binaries."""
         val = validate_command(command, run_shellcheck=False)
@@ -152,6 +189,8 @@ class ReadOnlyPipelineSandbox:
                 ["bash", "-o", "pipefail", "-c", command],
                 cwd=self.root,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 capture_output=True,
                 timeout=timeout,
                 check=False,

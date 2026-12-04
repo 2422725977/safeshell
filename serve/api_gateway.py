@@ -39,7 +39,7 @@ def _build_engine() -> SafeShellEngine:
         )
     else:
         backend = make_ollama_backend(
-            model=os.environ.get("SAFESHELL_MODEL", "hf.co/SafeShell/SafeShell-3B-GGUF:Q8_0"),
+            model=os.environ.get("SAFESHELL_MODEL", "hf.co/xiain/SafeShell-3B-v4-GGUF:Q8_0"),
             base_url=os.environ.get("SAFESHELL_BACKEND_URL", "http://127.0.0.1:11434"),
         )
     return SafeShellEngine(backend=backend)

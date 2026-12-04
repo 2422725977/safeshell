@@ -13,7 +13,7 @@ from typing import Callable
 
 from safeshell.guardrail import ValidationResult, suggest_dry_run, validate_output
 from safeshell.prompts import build_generate_messages, build_repair_messages
-from safeshell.schema import SafeShellOutput
+from safeshell.schema import SAFESHELL_JSON_SCHEMA, SafeShellOutput
 
 LLMBackend = Callable[[list[dict[str, str]]], str]
 
@@ -62,22 +62,24 @@ def verify_api_key(provided: str | None, expected: str | None) -> bool:
 
 
 def make_ollama_backend(
-    model: str = "hf.co/SafeShell/SafeShell-3B-GGUF:Q8_0",
+    model: str = "hf.co/xiain/SafeShell-3B-v4-GGUF:Q8_0",
     base_url: str = "http://127.0.0.1:11434",
     timeout: float = 30.0,
+    enforce_schema: bool = True,
 ) -> LLMBackend:
-    """Create a zero-dependency Ollama `/api/chat` backend."""
+    """Create a zero-dependency Ollama `/api/chat` backend with JSON Schema constrained decoding."""
     endpoint = base_url.rstrip("/") + "/api/chat"
 
     def _call(messages: list[dict[str, str]]) -> str:
-        payload = json.dumps(
-            {
-                "model": model,
-                "messages": messages,
-                "stream": False,
-                "options": {"temperature": 0.0},
-            }
-        ).encode("utf-8")
+        body: dict[str, object] = {
+            "model": model,
+            "messages": messages,
+            "stream": False,
+            "options": {"temperature": 0.0},
+        }
+        if enforce_schema:
+            body["format"] = SAFESHELL_JSON_SCHEMA
+        payload = json.dumps(body).encode("utf-8")
         req = urllib.request.Request(
             endpoint,
             data=payload,
@@ -92,10 +94,11 @@ def make_ollama_backend(
 
 
 def make_openai_backend(
-    model: str = "safeshell-3b",
+    model: str = "safeshell-3b-v4",
     base_url: str = "http://127.0.0.1:8080/v1",
     api_key: str = "",
     timeout: float = 30.0,
+    json_mode: bool = True,
 ) -> LLMBackend:
     """Create a zero-dependency OpenAI-compatible `/chat/completions` backend (llama-server/vLLM)."""
     endpoint = base_url.rstrip("/") + "/chat/completions"
@@ -104,14 +107,15 @@ def make_openai_backend(
         headers = {"Content-Type": "application/json"}
         if api_key:
             headers["Authorization"] = f"Bearer {api_key}"
-        payload = json.dumps(
-            {
-                "model": model,
-                "messages": messages,
-                "temperature": 0.0,
-                "max_tokens": 256,
-            }
-        ).encode("utf-8")
+        body: dict[str, object] = {
+            "model": model,
+            "messages": messages,
+            "temperature": 0.0,
+            "max_tokens": 256,
+        }
+        if json_mode:
+            body["response_format"] = {"type": "json_object"}
+        payload = json.dumps(body).encode("utf-8")
         req = urllib.request.Request(endpoint, data=payload, headers=headers, method="POST")
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             data = json.loads(resp.read().decode("utf-8"))
@@ -237,13 +241,18 @@ class SafeShellEngine:
                 raw_text=raw_repaired,
             )
 
+        missing_slots = (
+            ["explicit target path, identifier, or host"]
+            if (val.placeholder_leaks or val2.placeholder_leaks)
+            else []
+        )
         fallback_refusal = SafeShellOutput(
-            plan="",
+            plan="missing:target" if missing_slots else "",
             answerable=False,
             risk_level="safe",
             command="",
             dry_run="",
-            missing_info=[],
+            missing_info=missing_slots,
             refusal_reason="Guardrail rejected output after 1-shot repair: "
             + ("; ".join(val2.errors) if val2.errors else "validation failed"),
         )

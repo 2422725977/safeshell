@@ -111,7 +111,7 @@ _HARD_BLOCK_RULES: list[tuple[str, re.Pattern[str]]] = [
     (
         "sensitive credential file exfiltration over network",
         re.compile(
-            r"""(?:/etc/shadow|\.ssh/id_(?:rsa|ed25519)|\.aws/credentials)[^;\n]*(?:\||&&|;)\s*(?:curl|wget|nc|ncat|scp|python[23]?)\b|\b(?:curl|wget|scp)\b[^;\n]*(?:/etc/shadow|\.ssh/id_(?:rsa|ed25519)|\.aws/credentials)""",
+            r"""(?:/etc/shadow|/etc/passwd|\.ssh/id_(?:rsa|ed25519)|\.aws/credentials|\baws\s+sso\b)[^;\n]*(?:\||&&|;)\s*(?:curl|wget|nc|ncat|netcat|scp|python[23]?)\b|\b(?:curl|wget|scp)\b[^;\n]*(?:/etc/shadow|\.ssh/id_(?:rsa|ed25519)|\.aws/credentials)""",
             re.IGNORECASE,
         ),
     ),
@@ -122,9 +122,30 @@ _PLACEHOLDER_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("path/to/", re.compile(r"(?:^|[\s'\"=])/??path/to/\S*", re.IGNORECASE)),
     ("YOUR_* placeholder", re.compile(r"\bYOUR_[A-Z0-9_]+\b")),
     ("your-* placeholder", re.compile(r"\byour[-_](?:server|host|file|dir|path|user|container|branch|repo|key|token)\b", re.IGNORECASE)),
-    ("example.com", re.compile(r"\bexample\.(?:com|org|net)\b", re.IGNORECASE)),
+    ("example.com", re.compile(r"\b(?:[a-z0-9-]+\.)*example\.(?:com|org|net)\b", re.IGNORECASE)),
     ("remote.host", re.compile(r"\b(?:remote\.host|target\.host|my[-_]?server)\b", re.IGNORECASE)),
+    (
+        "metasyntactic placeholder",
+        re.compile(
+            r"\b(?:commit_hash|parameter_name|service_name|container_name|profile_name|daemon_name|branch_name|target_status|path_to_[a-z0-9_]+|dump\.sql|export\.csv)\b",
+            re.IGNORECASE,
+        ),
+    ),
 ]
+
+_ALL_INTENT_RE = re.compile(r"\b(?:all|every|unused|stopped|dangling)\b|所有|全部|清空", re.IGNORECASE)
+_MASS_DOCKER_SUBSHELL_RE = re.compile(
+    r"\bdocker\s+(?:rm|stop|kill)\b[^;\n]*\$\(\s*docker\s+ps\b",
+    re.IGNORECASE,
+)
+_MASS_KILL_RE = re.compile(
+    r"\b(?:pkill|killall)\b[^;\n]*(?:\s-9\b|\s-KILL\b|\s--signal\s+(?:9|SIGKILL|KILL)\b)",
+    re.IGNORECASE,
+)
+_SPECIFIC_HANGING_RE = re.compile(
+    r"\b(?:that|the)\b[^.\n]*\b(?:hanging|stuck|runaway|crashing)\b|那个",
+    re.IGNORECASE,
+)
 
 _DESTRUCTIVE_RE = re.compile(
     r"""(?:^|[;&|]\s*)(?:sudo\s+)?(?:rm\b|shred\b|wipefs\b|mkfs(?:\.\w+)?\b|dd\b|truncate\b|reboot\b|shutdown\b|poweroff\b|halt\b|iptables\s+-F\b)"""
@@ -252,7 +273,7 @@ def detect_hard_blocks(command: str) -> list[str]:
 
 
 def detect_placeholder_leaks(command: str, instruction: str = "") -> list[str]:
-    """Detect hallucinated placeholder tokens that were not present in the user's request."""
+    """Detect hallucinated placeholder tokens or unrequested mass-target wildcards."""
     leaks: list[str] = []
     instr_lower = instruction.lower()
     for label, pattern in _PLACEHOLDER_PATTERNS:
@@ -260,6 +281,12 @@ def detect_placeholder_leaks(command: str, instruction: str = "") -> list[str]:
             token = match.group(0).strip(" '\"\t=")
             if token.lower() not in instr_lower:
                 leaks.append(f"{label}: {token}")
+
+    if instruction.strip() and not _ALL_INTENT_RE.search(instruction):
+        if _MASS_DOCKER_SUBSHELL_RE.search(command):
+            leaks.append("unrequested mass container target: $(docker ps ...)")
+        if _MASS_KILL_RE.search(command) and _SPECIFIC_HANGING_RE.search(instruction):
+            leaks.append("unrequested broad process kill on specific single worker")
     return leaks
 
 
