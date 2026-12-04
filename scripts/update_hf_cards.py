@@ -37,9 +37,10 @@ def main() -> None:
     parser.add_argument("--dry-run", action="store_true", help="Render cards locally without uploading.")
     args = parser.parse_args()
 
+    gguf_repo = f"{args.hf_user}/SafeShell-3B-v4-GGUF"
     targets = [
-        ("SafeShell-3B-v4", "unsloth/Qwen2.5-Coder-3B-Instruct", f"{args.hf_user}/SafeShell-3B-v4-GGUF"),
-        ("SafeShell-3B-v4", "unsloth/Qwen2.5-Coder-3B-Instruct", f"{args.hf_user}/SafeShell-3B-v4-LoRA"),
+        ("SafeShell-3B-v4", "unsloth/Qwen2.5-Coder-3B-Instruct", gguf_repo, False),
+        ("SafeShell-3B-v4", "unsloth/Qwen2.5-Coder-3B-Instruct", f"{args.hf_user}/SafeShell-3B-v4-LoRA", True),
     ]
 
     api = None
@@ -47,15 +48,18 @@ def main() -> None:
         from huggingface_hub import HfApi
         api = HfApi()
 
-    for model_name, base_model, hf_repo in targets:
+    for model_name, base_model, target_repo, is_lora in targets:
         card = render_model_card(
             model_name=model_name,
             base_model=base_model,
-            hf_repo=hf_repo,
+            hf_repo=gguf_repo,
             github_url=args.github_url,
         )
+        if is_lora:
+            card = card.replace("pipeline_tag: text-generation\n---", "library_name: peft\npipeline_tag: text-generation\n---", 1)
         if args.dry_run:
-            out_path = REPO_ROOT / "outputs" / f"{model_name}_README.md"
+            suffix = "LoRA" if is_lora else "GGUF"
+            out_path = REPO_ROOT / "outputs" / f"{model_name}_{suffix}_README.md"
             out_path.parent.mkdir(parents=True, exist_ok=True)
             out_path.write_text(card, encoding="utf-8")
             print(f"[DRY-RUN] Wrote {out_path}")
@@ -64,11 +68,11 @@ def main() -> None:
             api.upload_file(
                 path_or_fileobj=card.encode("utf-8"),
                 path_in_repo="README.md",
-                repo_id=hf_repo,
+                repo_id=target_repo,
                 repo_type="model",
                 commit_message="Update benefit-first Model Card",
             )
-            print(f"[UPLOADED] https://huggingface.co/{hf_repo}")
+            print(f"[UPLOADED] https://huggingface.co/{target_repo}")
 
 
 if __name__ == "__main__":

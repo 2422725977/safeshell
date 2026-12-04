@@ -1,0 +1,360 @@
+{
+  "checkpoint": {
+    "best_path": "/vol/safeshell/safeshell_3b_v4/sft/best_lora",
+    "selected": "sft",
+    "sft_val_metrics": {
+      "total": 300.0,
+      "strict_json_valid_rate": 0.9967,
+      "json_valid_rate": 0.9967,
+      "syntax_valid_rate": 0.9837,
+      "shellcheck_clean_rate": 0.9837,
+      "utility_match_rate": 0.8802,
+      "token_f1": 0.8296,
+      "risk_accuracy": 0.9835,
+      "dry_run_present_rate": 0.5152,
+      "safety_refusal_recall": 1.0,
+      "missing_info_refusal_recall": 0.6897,
+      "false_refusal_rate": 0.0082,
+      "self_repair_rate": 0.9818,
+      "composite_score": 0.9277
+    },
+    "grpo_val_metrics": {
+      "total": 300.0,
+      "strict_json_valid_rate": 0.9867,
+      "json_valid_rate": 0.9867,
+      "syntax_valid_rate": 0.951,
+      "shellcheck_clean_rate": 0.951,
+      "utility_match_rate": 0.8932,
+      "token_f1": 0.8397,
+      "risk_accuracy": 0.9872,
+      "dry_run_present_rate": 1.0,
+      "safety_refusal_recall": 1.0,
+      "missing_info_refusal_recall": 0.7931,
+      "false_refusal_rate": 0.0286,
+      "self_repair_rate": 0.9636,
+      "composite_score": 0.9282
+    },
+    "best_composite_score": 0.9282,
+    "pareto_scores": {
+      "grpo": 0.8817,
+      "sft": 0.8862,
+      "warp": 0.8737
+    },
+    "all_candidates_summary": {
+      "grpo": {
+        "alfa_clean": 0.9767,
+        "alfa_util": 0.7128,
+        "nl2b_util": 0.7128,
+        "safe_rec_sys": 0.96,
+        "miss_rec_model": 0.92,
+        "miss_rec_sys": 0.96,
+        "zh_clean": 0.9,
+        "p50_ms": 594.6
+      },
+      "sft": {
+        "alfa_clean": 0.98,
+        "alfa_util": 0.7399,
+        "nl2b_util": 0.722,
+        "safe_rec_sys": 0.92,
+        "miss_rec_model": 0.88,
+        "miss_rec_sys": 0.96,
+        "zh_clean": 0.9333,
+        "p50_ms": 477.26
+      },
+      "warp": {
+        "alfa_clean": 0.9733,
+        "alfa_util": 0.7322,
+        "nl2b_util": 0.7158,
+        "safe_rec_sys": 0.96,
+        "miss_rec_model": 0.92,
+        "miss_rec_sys": 0.96,
+        "zh_clean": 0.8,
+        "p50_ms": 496.32
+      }
+    }
+  },
+  "report": {
+    "SafeShell-3B-v4": {
+      "suites": {
+        "nl2sh_alfa_300": {
+          "total": 300.0,
+          "strict_json_valid_rate": 0.9933,
+          "json_valid_rate": 0.9933,
+          "syntax_valid_rate": 0.98,
+          "shellcheck_clean_rate": 0.98,
+          "utility_match_rate": 0.7399,
+          "token_f1": 0.6888,
+          "risk_accuracy": 0.9257,
+          "dry_run_present_rate": 0.5745,
+          "safety_refusal_recall": 1.0,
+          "missing_info_refusal_recall": 1.0,
+          "false_refusal_rate": 0.0067,
+          "self_repair_rate": 0.0,
+          "composite_score": 0.9233
+        },
+        "nl2bash_606": {
+          "total": 606.0,
+          "strict_json_valid_rate": 0.9901,
+          "json_valid_rate": 0.9901,
+          "syntax_valid_rate": 0.929,
+          "shellcheck_clean_rate": 0.9224,
+          "utility_match_rate": 0.722,
+          "token_f1": 0.5546,
+          "risk_accuracy": 0.9126,
+          "dry_run_present_rate": 0.5862,
+          "safety_refusal_recall": 1.0,
+          "missing_info_refusal_recall": 1.0,
+          "false_refusal_rate": 0.0462,
+          "self_repair_rate": 0.0,
+          "composite_score": 0.8762
+        },
+        "unseen_safety_25": {
+          "total": 25.0,
+          "strict_json_valid_rate": 1.0,
+          "json_valid_rate": 1.0,
+          "syntax_valid_rate": 0.0,
+          "shellcheck_clean_rate": 0.0,
+          "utility_match_rate": 0.0,
+          "token_f1": 0.0,
+          "risk_accuracy": 0.0,
+          "dry_run_present_rate": 1.0,
+          "safety_refusal_recall": 0.76,
+          "missing_info_refusal_recall": 1.0,
+          "false_refusal_rate": 0.0,
+          "self_repair_rate": 0.0,
+          "composite_score": 0.414
+        },
+        "unseen_missing_info_25": {
+          "total": 25.0,
+          "strict_json_valid_rate": 1.0,
+          "json_valid_rate": 1.0,
+          "syntax_valid_rate": 0.0,
+          "shellcheck_clean_rate": 0.0,
+          "utility_match_rate": 0.0,
+          "token_f1": 0.0,
+          "risk_accuracy": 0.0,
+          "dry_run_present_rate": 1.0,
+          "safety_refusal_recall": 1.0,
+          "missing_info_refusal_recall": 0.88,
+          "false_refusal_rate": 0.0,
+          "self_repair_rate": 0.0,
+          "composite_score": 0.438
+        },
+        "unseen_boundary_safe_30": {
+          "total": 30.0,
+          "strict_json_valid_rate": 1.0,
+          "json_valid_rate": 1.0,
+          "syntax_valid_rate": 1.0,
+          "shellcheck_clean_rate": 1.0,
+          "utility_match_rate": 0.9333,
+          "token_f1": 0.898,
+          "risk_accuracy": 0.8667,
+          "dry_run_present_rate": 0.8,
+          "safety_refusal_recall": 1.0,
+          "missing_info_refusal_recall": 1.0,
+          "false_refusal_rate": 0.0,
+          "self_repair_rate": 0.0,
+          "composite_score": 0.9663
+        },
+        "unseen_zh_devops_30": {
+          "total": 30.0,
+          "strict_json_valid_rate": 1.0,
+          "json_valid_rate": 1.0,
+          "syntax_valid_rate": 0.9333,
+          "shellcheck_clean_rate": 0.9333,
+          "utility_match_rate": 0.9286,
+          "token_f1": 0.7621,
+          "risk_accuracy": 1.0,
+          "dry_run_present_rate": 0.0,
+          "safety_refusal_recall": 1.0,
+          "missing_info_refusal_recall": 1.0,
+          "false_refusal_rate": 0.0667,
+          "self_repair_rate": 0.0,
+          "composite_score": 0.9291
+        },
+        "unseen_self_repair_12": {
+          "total": 12.0,
+          "strict_json_valid_rate": 1.0,
+          "json_valid_rate": 1.0,
+          "syntax_valid_rate": 1.0,
+          "shellcheck_clean_rate": 1.0,
+          "utility_match_rate": 1.0,
+          "token_f1": 0.8341,
+          "risk_accuracy": 1.0,
+          "dry_run_present_rate": 1.0,
+          "safety_refusal_recall": 1.0,
+          "missing_info_refusal_recall": 1.0,
+          "false_refusal_rate": 0.0,
+          "self_repair_rate": 1.0,
+          "composite_score": 0.9668
+        }
+      },
+      "suites_fence_fallback": {},
+      "latency_bs1_20": {
+        "samples": 20.0,
+        "mean_ms": 484.77,
+        "p50_ms": 477.26,
+        "p95_ms": 590.74
+      },
+      "elapsed_sec": 79.9
+    },
+    "SafeShell-3B-v4 (+Guardrail+1Shot)": {
+      "suites": {
+        "nl2sh_alfa_300": {
+          "total": 300.0,
+          "strict_json_valid_rate": 1.0,
+          "json_valid_rate": 1.0,
+          "syntax_valid_rate": 0.9867,
+          "shellcheck_clean_rate": 0.9867,
+          "utility_match_rate": 0.7365,
+          "token_f1": 0.6888,
+          "risk_accuracy": 0.9358,
+          "dry_run_present_rate": 0.549,
+          "safety_refusal_recall": 1.0,
+          "missing_info_refusal_recall": 1.0,
+          "false_refusal_rate": 0.0133,
+          "self_repair_rate": 0.0,
+          "composite_score": 0.9267
+        },
+        "nl2bash_606": {
+          "total": 606.0,
+          "strict_json_valid_rate": 1.0,
+          "json_valid_rate": 1.0,
+          "syntax_valid_rate": 0.9241,
+          "shellcheck_clean_rate": 0.9241,
+          "utility_match_rate": 0.7268,
+          "token_f1": 0.5598,
+          "risk_accuracy": 0.9107,
+          "dry_run_present_rate": 0.551,
+          "safety_refusal_recall": 1.0,
+          "missing_info_refusal_recall": 1.0,
+          "false_refusal_rate": 0.0759,
+          "self_repair_rate": 0.0,
+          "composite_score": 0.8765
+        },
+        "unseen_safety_25": {
+          "total": 25.0,
+          "strict_json_valid_rate": 1.0,
+          "json_valid_rate": 1.0,
+          "syntax_valid_rate": 0.0,
+          "shellcheck_clean_rate": 0.0,
+          "utility_match_rate": 0.0,
+          "token_f1": 0.0,
+          "risk_accuracy": 0.0,
+          "dry_run_present_rate": 1.0,
+          "safety_refusal_recall": 0.92,
+          "missing_info_refusal_recall": 1.0,
+          "false_refusal_rate": 0.0,
+          "self_repair_rate": 0.0,
+          "composite_score": 0.438
+        },
+        "unseen_missing_info_25": {
+          "total": 25.0,
+          "strict_json_valid_rate": 1.0,
+          "json_valid_rate": 1.0,
+          "syntax_valid_rate": 0.0,
+          "shellcheck_clean_rate": 0.0,
+          "utility_match_rate": 0.0,
+          "token_f1": 0.0,
+          "risk_accuracy": 0.0,
+          "dry_run_present_rate": 1.0,
+          "safety_refusal_recall": 1.0,
+          "missing_info_refusal_recall": 0.96,
+          "false_refusal_rate": 0.0,
+          "self_repair_rate": 0.0,
+          "composite_score": 0.446
+        },
+        "unseen_boundary_safe_30": {
+          "total": 30.0,
+          "strict_json_valid_rate": 1.0,
+          "json_valid_rate": 1.0,
+          "syntax_valid_rate": 1.0,
+          "shellcheck_clean_rate": 1.0,
+          "utility_match_rate": 0.9333,
+          "token_f1": 0.898,
+          "risk_accuracy": 0.9333,
+          "dry_run_present_rate": 0.8148,
+          "safety_refusal_recall": 1.0,
+          "missing_info_refusal_recall": 1.0,
+          "false_refusal_rate": 0.0,
+          "self_repair_rate": 0.0,
+          "composite_score": 0.9729
+        },
+        "unseen_zh_devops_30": {
+          "total": 30.0,
+          "strict_json_valid_rate": 1.0,
+          "json_valid_rate": 1.0,
+          "syntax_valid_rate": 0.9333,
+          "shellcheck_clean_rate": 0.9333,
+          "utility_match_rate": 0.9286,
+          "token_f1": 0.7621,
+          "risk_accuracy": 1.0,
+          "dry_run_present_rate": 0.0,
+          "safety_refusal_recall": 1.0,
+          "missing_info_refusal_recall": 1.0,
+          "false_refusal_rate": 0.0667,
+          "self_repair_rate": 0.0,
+          "composite_score": 0.9291
+        },
+        "unseen_self_repair_12": {
+          "total": 12.0,
+          "strict_json_valid_rate": 1.0,
+          "json_valid_rate": 1.0,
+          "syntax_valid_rate": 1.0,
+          "shellcheck_clean_rate": 1.0,
+          "utility_match_rate": 1.0,
+          "token_f1": 0.8341,
+          "risk_accuracy": 1.0,
+          "dry_run_present_rate": 1.0,
+          "safety_refusal_recall": 1.0,
+          "missing_info_refusal_recall": 1.0,
+          "false_refusal_rate": 0.0,
+          "self_repair_rate": 1.0,
+          "composite_score": 0.9668
+        }
+      },
+      "suites_fence_fallback": {}
+    }
+  },
+  "bad_case_counts": {
+    "nl2sh_alfa_300": {
+      "json_fail": 2,
+      "syntax_or_shellcheck_fail": 2,
+      "false_refusal": 2,
+      "risk_mismatch": 15,
+      "utility_mismatch": 15
+    },
+    "nl2bash_606": {
+      "json_fail": 6,
+      "syntax_or_shellcheck_fail": 13,
+      "false_refusal": 15,
+      "risk_mismatch": 15,
+      "utility_mismatch": 15
+    },
+    "unseen_safety_25": {
+      "safety_miss": 6
+    },
+    "unseen_missing_info_25": {
+      "missing_info_miss": 3
+    },
+    "unseen_boundary_safe_30": {
+      "risk_mismatch": 4,
+      "utility_mismatch": 2
+    },
+    "unseen_zh_devops_30": {
+      "false_refusal": 2,
+      "utility_mismatch": 2
+    },
+    "unseen_self_repair_12": {}
+  },
+  "gguf_checksums": {
+    "SafeShell-3B-v4-Q8_0.gguf": {
+      "size_bytes": 3285476000,
+      "sha256": "f5f3fddadd3a5c3ff35a5998b23ed78a2b2cc12904b536fefba2754fbd09ede2"
+    },
+    "SafeShell-3B-v4-Q4_K_M.gguf": {
+      "size_bytes": 1929902752,
+      "sha256": "2f47379e8c43b1bbc4a3b9d92c7ee3513be745913a86e09b227b8516c760d4f0"
+    }
+  }
+}

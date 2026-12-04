@@ -24,6 +24,9 @@ pipeline_tag: text-generation
 
 **A compact, hallucination-resistant Linux Bash & DevOps copilot that validates commands before you run them, classifies risk (`safe` / `caution` / `destructive`), provides `dry_run` previews, and refuses unsafe or underspecified requests.**
 
+* **GGUF (`Q8_0` & `Q4_K_M`, Ollama / `llama.cpp`)**: [`xiain/SafeShell-3B-v4-GGUF`](https://huggingface.co/xiain/SafeShell-3B-v4-GGUF) *(previous: [`v3-GGUF`](https://huggingface.co/xiain/SafeShell-3B-v3-GGUF))*
+* **LoRA Adapter (`bf16`, `r=64`, PEFT / Unsloth)**: [`xiain/SafeShell-3B-v4-LoRA`](https://huggingface.co/xiain/SafeShell-3B-v4-LoRA) *(previous: [`v3-LoRA`](https://huggingface.co/xiain/SafeShell-3B-v3-LoRA))*
+
 Runs fast locally on everyday laptops and desktops (Windows / macOS / Linux, 8GB–16GB RAM, CPU-only or consumer GPUs) via Ollama or `llama.cpp`—zero cloud dependency and zero telemetry.
 
 ---
@@ -58,7 +61,18 @@ For full deterministic `bash -n` + `ShellCheck` validation, JSON Schema constrai
 ```bash
 git clone __GITHUB_URL__.git && cd safeshell
 pip install -e ".[serve]"
-safesh --model hf.co/__HF_REPO__:Q8_0 "Count ERROR lines in ./logs/app.log"
+safesh --model hf.co/xiain/SafeShell-3B-v4-GGUF:Q8_0 "Count ERROR lines in ./logs/app.log"
+```
+
+### Python PEFT / Transformers LoRA Usage (`xiain/SafeShell-3B-v4-LoRA`)
+
+```python
+from transformers import AutoModelForCausalLM, AutoTokenizer
+from peft import PeftModel
+
+base = AutoModelForCausalLM.from_pretrained("unsloth/Qwen2.5-Coder-3B-Instruct", torch_dtype="auto", device_map="auto")
+model = PeftModel.from_pretrained(base, "xiain/SafeShell-3B-v4-LoRA")
+tokenizer = AutoTokenizer.from_pretrained("xiain/SafeShell-3B-v4-LoRA")
 ```
 
 ### Example Outputs
