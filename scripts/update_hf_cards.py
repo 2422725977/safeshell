@@ -56,7 +56,7 @@ def main() -> None:
             github_url=args.github_url,
         )
         if is_lora:
-            card = card.replace("pipeline_tag: text-generation\n---", "library_name: peft\npipeline_tag: text-generation\n---", 1)
+            card = card.replace("pipeline_tag: text-generation\n", "library_name: peft\npipeline_tag: text-generation\n", 1)
         if args.dry_run:
             suffix = "LoRA" if is_lora else "GGUF"
             out_path = REPO_ROOT / "outputs" / f"{model_name}_{suffix}_README.md"

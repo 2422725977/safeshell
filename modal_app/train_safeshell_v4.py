@@ -1011,7 +1011,7 @@ def publish_hf_cpu(hf_namespace: str, hf_token: str) -> dict[str, Any]:
     )
     for target in (gguf_repo, lora_repo):
         target_card = (
-            card.replace("pipeline_tag: text-generation\n---", "library_name: peft\npipeline_tag: text-generation\n---", 1)
+            card.replace("pipeline_tag: text-generation\n", "library_name: peft\npipeline_tag: text-generation\n", 1)
             if target == lora_repo
             else card
         )
