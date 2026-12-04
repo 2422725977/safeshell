@@ -39,8 +39,8 @@ def main() -> None:
 
     gguf_repo = f"{args.hf_user}/SafeShell-3B-v4-GGUF"
     targets = [
-        ("SafeShell-3B-v4", "unsloth/Qwen2.5-Coder-3B-Instruct", gguf_repo, False),
-        ("SafeShell-3B-v4", "unsloth/Qwen2.5-Coder-3B-Instruct", f"{args.hf_user}/SafeShell-3B-v4-LoRA", True),
+        ("SafeShell-3B-v4", "Qwen/Qwen2.5-Coder-3B-Instruct", gguf_repo, False),
+        ("SafeShell-3B-v4", "Qwen/Qwen2.5-Coder-3B-Instruct", f"{args.hf_user}/SafeShell-3B-v4-LoRA", True),
     ]
 
     api = None

@@ -1005,12 +1005,17 @@ def publish_hf_cpu(hf_namespace: str, hf_token: str) -> dict[str, Any]:
 
     card = render_model_card(
         model_name=model_name,
-        base_model=cfg["base_model"],
+        base_model="Qwen/Qwen2.5-Coder-3B-Instruct",
         hf_repo=gguf_repo,
         github_url="https://github.com/2422725977/safeshell",
     )
     for target in (gguf_repo, lora_repo):
-        api.upload_file(path_or_fileobj=card.encode("utf-8"), path_in_repo="README.md", repo_id=target, repo_type="model")
+        target_card = (
+            card.replace("pipeline_tag: text-generation\n---", "library_name: peft\npipeline_tag: text-generation\n---", 1)
+            if target == lora_repo
+            else card
+        )
+        api.upload_file(path_or_fileobj=target_card.encode("utf-8"), path_in_repo="README.md", repo_id=target, repo_type="model")
 
     repo_info = api.repo_info(repo_id=gguf_repo, repo_type="model", files_metadata=True)
     remote = {s.rfilename: s for s in repo_info.siblings}
