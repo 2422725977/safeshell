@@ -5,6 +5,8 @@
 **Hallucination-Resistant, ShellCheck-Verified Local Linux Bash & DevOps Copilot**  
 *防幻觉拒答 · 语法与 ShellCheck 校验 · 风险分级与 `dry_run` 预演 · 本地离线终端与 AI Agent 安全护栏*
 
+**English** · [**简体中文**](README_zh.md)
+
 [![HF GGUF](https://img.shields.io/badge/%F0%9F%A4%97%20Hugging%20Face-SafeShell--3B--v4--GGUF-ffb000)](https://huggingface.co/xiain/SafeShell-3B-v4-GGUF)
 [![HF LoRA](https://img.shields.io/badge/%F0%9F%A7%A9%20Hugging%20Face-SafeShell--3B--v4--LoRA-7c3aed)](https://huggingface.co/xiain/SafeShell-3B-v4-LoRA)
 [![Base Model](https://img.shields.io/badge/Base-Qwen2.5--Coder--3B-4f46e5)](https://huggingface.co/Qwen/Qwen2.5-Coder-3B-Instruct)

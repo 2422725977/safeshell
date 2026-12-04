@@ -88,6 +88,7 @@ model-index:
 [![GGUF Weights](https://img.shields.io/badge/%F0%9F%A4%97%20GGUF-SafeShell--3B--v4--GGUF-ffb000)](https://huggingface.co/xiain/SafeShell-3B-v4-GGUF)
 [![LoRA Adapter](https://img.shields.io/badge/%F0%9F%A7%A9%20LoRA-SafeShell--3B--v4--LoRA-7c3aed)](https://huggingface.co/xiain/SafeShell-3B-v4-LoRA)
 [![GitHub Code](https://img.shields.io/badge/%F0%9F%90%99%20GitHub-Code%20%26%20Guardrail%20CLI-181717)](__GITHUB_URL__)
+[![Chinese Docs](https://img.shields.io/badge/%F0%9F%93%96%20Docs-%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87-d93025)](__GITHUB_URL__/blob/main/README_zh.md)
 [![License](https://img.shields.io/badge/License-Apache%202.0-2ea44f)](https://opensource.org/licenses/Apache-2.0)
 [![Base Model](https://img.shields.io/badge/Base-Qwen2.5--Coder--3B-4f46e5)](https://huggingface.co/Qwen/Qwen2.5-Coder-3B-Instruct)
 
