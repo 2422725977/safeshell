@@ -19,7 +19,7 @@ from safeshell.guardrail import suggest_dry_run, validate_command
 
 app = FastAPI(
     title="SafeShell API Gateway",
-    version="0.1.0",
+    version="0.2.0",
     description="Deterministic ShellCheck + safety guardrail + 1-shot self-repair gateway for SafeShell SLMs.",
 )
 

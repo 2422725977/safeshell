@@ -4,19 +4,55 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "safeshell"
-version = "0.1.0"
-description = "SafeShell: Lightweight, hallucination-resistant, ShellCheck-verified Bash & DevOps copilot SLM (1.5B & 3B)."
+version = "0.2.0"
+description = "SafeShell: Hallucination-resistant, ShellCheck-verified local Bash copilot, MCP server, and AI Agent safety guardrail."
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "Apache-2.0" }
 authors = [
     { name = "SafeShell Contributors" }
 ]
-keywords = ["slm", "bash", "shell", "nl2bash", "shellcheck", "safety", "unsloth", "dpo", "gguf", "ollama"]
+keywords = [
+    "slm",
+    "bash",
+    "shell",
+    "nl2bash",
+    "shellcheck",
+    "safety",
+    "guardrails",
+    "unsloth",
+    "dpo",
+    "gguf",
+    "ollama",
+    "mcp",
+    "mcp-server",
+    "claude-code",
+    "ai-agent",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: Apache Software License",
+    "Operating System :: POSIX :: Linux",
+    "Operating System :: MacOS",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Security",
+    "Topic :: Software Development :: Quality Assurance",
+    "Topic :: System :: Shells",
+]
 dependencies = [
     "pyyaml>=6.0",
     "pydantic>=2.0",
 ]
+
+[project.urls]
+Homepage = "https://github.com/2422725977/safeshell"
+Repository = "https://github.com/2422725977/safeshell"
+Issues = "https://github.com/2422725977/safeshell/issues"
+Models = "https://huggingface.co/xiain/SafeShell-3B-v4-GGUF"
 
 [project.optional-dependencies]
 serve = [
@@ -34,6 +70,7 @@ dev = [
 
 [project.scripts]
 safesh = "safeshell.cli:main"
+safesh-mcp = "safeshell.mcp_server:main"
 
 [tool.setuptools]
 package-dir = { "" = "src" }

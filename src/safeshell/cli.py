@@ -15,6 +15,8 @@ from safeshell.engine import (
     make_openai_backend,
 )
 from safeshell.guardrail import suggest_dry_run, validate_command
+from safeshell.hook import claude_settings_snippet, run_hook_stdin
+from safeshell.mcp_server import SafeShellMCPServer
 
 _BADGE = {
     "safe": "[SAFE]",
@@ -33,6 +35,27 @@ def build_parser() -> argparse.ArgumentParser:
         "--check",
         metavar="COMMAND",
         help="Offline guardrail linter mode: validate a shell command without calling an LLM.",
+    )
+    parser.add_argument(
+        "--hook",
+        action="store_true",
+        help="Run as an AI Agent PreToolUse hook reading JSON from stdin (zero LLM, <2ms).",
+    )
+    parser.add_argument(
+        "--hook-format",
+        choices=["claude", "exit-code"],
+        default="claude",
+        help="Hook protocol format (default: claude).",
+    )
+    parser.add_argument(
+        "--print-claude-hook",
+        action="store_true",
+        help="Print the ~/.claude/settings.json snippet to enable SafeShell as a Claude Code PreToolUse hook.",
+    )
+    parser.add_argument(
+        "--mcp",
+        action="store_true",
+        help="Start the zero-dependency stdio MCP server (same as safesh-mcp).",
     )
     parser.add_argument(
         "--backend",
@@ -95,6 +118,25 @@ def run_check_mode(command: str, as_json: bool = False) -> int:
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+
+    if args.print_claude_hook:
+        print(json.dumps(claude_settings_snippet(), ensure_ascii=False, indent=2))
+        return 0
+
+    if args.hook:
+        raw_stdin = sys.stdin.read()
+        code, stdout_text, stderr_text = run_hook_stdin(
+            raw_stdin,
+            hook_format=args.hook_format,
+        )
+        if stdout_text:
+            print(stdout_text)
+        if stderr_text:
+            print(stderr_text, file=sys.stderr)
+        return code
+
+    if args.mcp:
+        return SafeShellMCPServer().serve_stream(sys.stdin, sys.stdout)
 
     if args.check is not None:
         return run_check_mode(args.check, as_json=args.json)

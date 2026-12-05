@@ -1,0 +1,44 @@
+name: CI
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.11", "3.12"]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install ShellCheck
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends shellcheck
+
+      - name: Install package and test dependencies
+        run: |
+          python -m pip install --upgrade pip build
+          pip install -e ".[dev,serve]"
+
+      - name: Run pytest suite
+        run: pytest -v
+
+      - name: Smoke-test CLI hook and MCP server
+        run: |
+          safesh --print-claude-hook >/dev/null
+          echo '{"tool_name":"Bash","tool_input":{"command":"rm -rf /"}}' | safesh --hook | grep -q '"deny"'
+          printf '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}\n{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}\n' | safesh-mcp | grep -q 'validate_bash_command'
+
+      - name: Build sdist and wheel
+        if: matrix.python-version == '3.12'
+        run: python -m build
